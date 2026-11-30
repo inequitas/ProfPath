@@ -382,6 +382,58 @@ do
         and ns.Recipes.rankForSkill(1) == "Apprentice" and ns.Recipes.rankForSkill(300) == "Artisan", "rankForSkill")
     ns.UI.setTab(1)                                                   -- trainer hint with alternative renders
     ns.UI.setTab(1); ns.UI.setTab(2)
+
+    -- vendors: the closest one selling it, one stop for several items, vendors you opened
+    local realVD = ns.VendorData
+    ns.VendorData = {
+        npcs = { [1] = { "Far Supplier", 1, 1453, 90, 90 }, [2] = { "Near Supplier", 0, 1453, 44, 74 },
+                 [3] = { "Horde Supplier", 2, 1453, 43.2, 73.1 }, [4] = { "All-in-one", 1, 1453, 50, 80 } },
+        items = { [2320] = { 1, 2, 3, 4 }, [2678] = { 1, 4 } } }
+    here = { 1453, 0.432, 0.731 }
+    local vl = ns.Recipes.vendorsFor(2320)
+    assert(vl[1].loc.npc == "Near Supplier" and vl[1].dist < 20, "closest vendor: " .. vl[1].loc.npc)
+    for _, v in ipairs(vl) do assert(v.loc.npc ~= "Horde Supplier", "no Horde vendors for an Alliance character") end
+    local vp = ns.Recipes.vendorPlan({ 2320, 2678 })
+    assert(vp[2320].loc.npc == "All-in-one" and vp[2678].loc.npc == "All-in-one", "one stop when it's close")
+    ns.VendorData.npcs[4][4], ns.VendorData.npcs[4][5] = 99, 99            -- now far away
+    vp = ns.Recipes.vendorPlan({ 2320, 2678 })
+    assert(vp[2320].loc.npc == "Near Supplier", "closest per item when the one stop is far")
+    -- opening a vendor remembers it and what it sells
+    for _, k in ipairs({ "GetMerchantNumItems", "GetMerchantItemID", "GetMerchantItemInfo", "UnitGUID" }) do allowed[k] = true end
+    GetMerchantNumItems = function() return 2 end
+    GetMerchantItemID = function(i) return i == 1 and 2568 or 99999 end
+    GetMerchantItemInfo = function() return "x", nil, 400, 1, -1, nil, nil, false end
+    UnitGUID = function() return "Creature-0-1-0-1-5555-0000" end
+    UnitName = function(u) if u == "npc" then return "Bag Lady" end return realUnitName(u) end
+    here = { 1453, 0.5, 0.5 }
+    fire("MERCHANT_SHOW")
+    vl = ns.Recipes.vendorsFor(2568)
+    assert(vl[1] and vl[1].loc.npc == "Bag Lady" and vl[1].loc.npcID == 5555 and vl[1].dist < 1, "visited vendor known")
+    assert(not ProfPathDB.vendorLocs["5555@1453"].items[99999], "only crafting materials remembered")
+    -- Questie's database (LibQuestieDB), read at runtime when installed
+    allowed.LibQuestieDB = true
+    LibQuestieDB = {
+        Item = { Get = function(id, key) if id == 2723 and key == "vendors" then return { 7, 8, 9 } end end },
+        Npc = { Get = function(id, key)
+            local npcs = {
+                [7] = { name = "Questie Near", friendlyToFaction = "AH", spawns = { [1519] = { { 44, 74 } } } },
+                [8] = { name = "Questie Horde", friendlyToFaction = "H", spawns = { [1519] = { { 43, 73 } } } },
+                [9] = { name = "Questie Far", friendlyToFaction = "A", spawns = { [1519] = { { 90, 10 } } } },
+            }
+            return npcs[id] and npcs[id][key]
+        end },
+    }
+    here = { 1453, 0.432, 0.731 }
+    vl = ns.Recipes.vendorsFor(2723)
+    assert(#vl == 2 and vl[1].loc.npc == "Questie Near" and vl[1].loc.mapID == 1453 and vl[1].dist < 20,
+        "Questie vendors, friendly only, nearest first")
+    assert(ns.Recipes.trainerText(vl[1].loc, vl[1].dist):find("Stormwind City (44.0, 74.0)", 1, true), "vendor text")
+    LibQuestieDB.Item.Get = function() error("broken database") end
+    assert(#ns.Recipes.vendorsFor(2324) == 0, "a broken Questie database is ignored")
+    LibQuestieDB = nil
+    ns.UI.setTab(3)                                                   -- Do it renders vendor hints
+    ns.VendorData, ProfPathDB.vendorLocs = realVD, nil
+    GetMerchantNumItems, GetMerchantItemID, GetMerchantItemInfo, UnitGUID = nil, nil, nil, nil
     local ch = ns.Recipes.char(); ch.commit, ch.stock = {}, {}
     ProfPathDB.ranks, ProfPathDB.trainer.Tailoring, ProfPathDB.trainerLocs = nil, nil, nil
     UnitName = realUnitName

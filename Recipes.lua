@@ -349,6 +349,133 @@ function R.waypoint(loc)
     return false
 end
 
+-- ---------- vendors ----------
+-- Vendors selling crafting materials: an optional built-in list (ns.VendorData) merged
+-- with vendors you have opened (Capture.lua). Only vendors friendly or neutral to your faction.
+
+local function vendorsSelling(itemID)
+    local faction = UnitFactionGroup and UnitFactionGroup("player") or nil
+    local side = faction == "Alliance" and 1 or faction == "Horde" and 2 or nil
+    local VD = ns.VendorData
+    local out, seenIDs = {}, {}
+    for _, id in ipairs(VD and VD.items[itemID] or {}) do
+        local n = VD.npcs[id]
+        if n and (not side or n[2] == 0 or n[2] == side) then
+            seenIDs[id] = true
+            out[#out + 1] = { npcID = id, npc = n[1], mapID = n[3], x = n[4] / 100, y = n[5] / 100,
+                zone = ns.Recipes.mapName(n[3]) }
+        end
+    end
+    -- Questie's database, when it is installed: who sells the item and where they stand. Read at
+    -- runtime from the player's own Questie; nothing of it is shipped with ProfPath.
+    for _, loc in ipairs(R.questieVendors(itemID, faction)) do
+        if not seenIDs[loc.npcID] then
+            seenIDs[loc.npcID] = true
+            out[#out + 1] = loc
+        end
+    end
+    for _, v in pairs(ProfPathDB and ProfPathDB.vendorLocs or {}) do
+        if v.items and v.items[itemID] and not (v.npcID and seenIDs[v.npcID])
+            and not (faction and v.faction and v.faction ~= faction) then
+            out[#out + 1] = { npcID = v.npcID, npc = v.npc, mapID = v.mapID, x = v.x, y = v.y, zone = v.zone, visited = true }
+        end
+    end
+    return out
+end
+
+-- Vendors of an item from Questie's database (LibQuestieDB), friendly to `faction`; cached per item
+-- for the session. Empty when Questie isn't installed or its database can't be read.
+local questieCache = {}
+function R.questieVendors(itemID, faction)
+    local key = itemID .. ":" .. tostring(faction)
+    if questieCache[key] then return questieCache[key] end
+    local out = {}
+    local QDB = _G.LibQuestieDB
+    if QDB and QDB.Item and QDB.Npc and QDB.Item.Get and QDB.Npc.Get then
+        local letter = faction == "Alliance" and "A" or faction == "Horde" and "H" or nil
+        local ok, vendors = pcall(QDB.Item.Get, itemID, "vendors")
+        for _, npcID in ipairs(ok and type(vendors) == "table" and vendors or {}) do
+            local ok2, friendly = pcall(QDB.Npc.Get, npcID, "friendlyToFaction")
+            friendly = ok2 and friendly or nil
+            if friendly and (not letter or friendly:find(letter, 1, true)) then
+                local _, spawns = pcall(QDB.Npc.Get, npcID, "spawns")
+                local _, name = pcall(QDB.Npc.Get, npcID, "name")
+                for areaID, points in pairs(type(spawns) == "table" and spawns or {}) do
+                    local z = ns.Zones and ns.Zones[areaID]
+                    local p = type(points) == "table" and points[1]
+                    if z and p and p[1] and p[2] and p[1] >= 0 then
+                        out[#out + 1] = { npcID = npcID, npc = type(name) == "string" and name or "Vendor",
+                            mapID = z[1], x = p[1] / 100, y = p[2] / 100, zone = z[2], questie = true }
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if QDB then questieCache[key] = out end -- not cached before Questie has loaded
+    return out
+end
+
+-- Map name for a uiMapID (game API, else the zone table).
+function R.mapName(mapID)
+    local info = C_Map and C_Map.GetMapInfo and mapID and C_Map.GetMapInfo(mapID)
+    if info and info.name then return info.name end
+    for _, z in pairs(ns.Zones or {}) do if z[1] == mapID then return z[2] end end
+    return "?"
+end
+
+-- Vendors that sell an item, nearest first: list of { loc, dist } (dist nil off your continent).
+function R.vendorsFor(itemID)
+    local pc, px, py = playerWorldPos()
+    local list = {}
+    for _, loc in ipairs(vendorsSelling(itemID)) do
+        local c, wx, wy = worldPos(loc.mapID, loc.x, loc.y)
+        local dist = (pc and c == pc) and math.sqrt((wx - px) ^ 2 + (wy - py) ^ 2) or nil
+        list[#list + 1] = { loc = loc, dist = dist }
+    end
+    table.sort(list, function(a, b)
+        if (a.dist ~= nil) ~= (b.dist ~= nil) then return a.dist ~= nil end
+        if a.dist and b.dist and a.dist ~= b.dist then return a.dist < b.dist end
+        return (a.loc.zone or "") .. a.loc.npc < (b.loc.zone or "") .. b.loc.npc
+    end)
+    return list
+end
+
+-- Vendor for each of `itemIDs`: one stop where it's not much further. A vendor that sells all of
+-- them wins when it's at most 300 yards further than the closest vendor of each item.
+-- Returns { [itemID] = { loc, dist } } (missing when no vendor is known).
+function R.vendorPlan(itemIDs)
+    local best, lists = {}, {}
+    for _, id in ipairs(itemIDs) do
+        lists[id] = R.vendorsFor(id)
+        best[id] = lists[id][1]
+    end
+    if #itemIDs < 2 then return best end
+    local function key(l) return (l.npcID or l.npc) .. "@" .. l.mapID end
+    local count, entry = {}, {}
+    for _, id in ipairs(itemIDs) do
+        for _, v in ipairs(lists[id]) do
+            local k = key(v.loc)
+            count[k] = (count[k] or 0) + 1
+            entry[k] = entry[k] or v
+        end
+    end
+    local stop
+    for k, n in pairs(count) do
+        local v = entry[k]
+        if n == #itemIDs and v.dist then
+            local ok = true
+            for _, id in ipairs(itemIDs) do
+                local b = best[id]
+                if b and b.dist and v.dist > b.dist + 300 then ok = false end
+            end
+            if ok and (not stop or v.dist < stop.dist) then stop = v end
+        end
+    end
+    if stop then for _, id in ipairs(itemIDs) do best[id] = stop end end
+    return best
+end
+
 -- ---------- trainer recipes the trainer has not shown yet ----------
 -- Trainers only list recipes up to your current rank, so recipes past the cap have no captured
 -- cost. Required skill: from your trainer data, gear is learnable at yellow minus the yellow-gray

@@ -518,6 +518,33 @@ local function trainerHint(profName, rankName, x0, anyTrainer)
     y = y + 4
 end
 
+-- Closest vendor for a material, with a waypoint. `prev` = vendor named on the row above: the same
+-- vendor is only mentioned, not repeated with a second button.
+local function vendorHint(v, prev, x0)
+    x0 = x0 or 62
+    if not v then
+        text("GameFontDisableSmall", x0, y, CONTENT - x0 - 8,
+            "No vendor known yet: ask a city guard for Trade Goods. Vendors you open are remembered"
+                .. (_G.LibQuestieDB and "." or ", and with Questie installed ProfPath knows them all."), "LEFT", true)
+        y = y + 18
+        return
+    end
+    local loc = v.loc
+    if prev and prev == loc then
+        text("GameFontDisableSmall", x0, y, CONTENT - x0 - 8, "Same vendor: " .. loc.npc .. ".")
+        y = y + 18
+        return
+    end
+    local s = ("|cffffd100%s:|r  %s"):format(v.dist and "Closest vendor" or "Vendor", ns.Recipes.trainerText(loc, v.dist))
+    local f = text("GameFontHighlightSmall", x0, y + 5, CONTENT - x0 - 120, s, "LEFT", true)
+    button("Waypoint", CONTENT - 110, 104, function()
+        if ns.Recipes.waypoint(loc) then ns.chat("Waypoint set: " .. ns.Recipes.trainerText(loc))
+        else ns.chat("Couldn't set a map pin here. " .. ns.Recipes.trainerText(loc)) end
+    end)
+    local h = f and f.GetStringHeight and f:GetStringHeight()
+    y = y + math.max(26, ((type(h) == "number" and h > 12) and h or 12) + 10)
+end
+
 -- ---------- tab 1: prepare ----------
 
 local function priceStatus(state)
@@ -1301,6 +1328,14 @@ local function renderDo(state)
     -- crafts, and only those crafts need raw materials. So hides already crafted are never re-bought.
     local short, used, craftsLeft = ns.Optimizer.remaining(r, batchCrafts or crafts, st.intermediates, bagCount)
 
+    -- Closest vendor for what still has to be bought from one (one stop if it's not much further).
+    local vendorIDs = {}
+    for _, m in ipairs(st.materials) do
+        if m.source == "vendor" and math.ceil((short[m.itemID] or 0) - 1e-9) > 0 then vendorIDs[#vendorIDs + 1] = m.itemID end
+    end
+    local vendors = #vendorIDs > 0 and ns.Recipes.vendorPlan(vendorIDs) or {}
+    local lastVendor
+
     for i, m in ipairs(st.materials) do
         local buy = math.ceil((short[m.itemID] or 0) - 1e-9)
         local have, use = bagCount(m.itemID), used[m.itemID] or 0
@@ -1310,6 +1345,10 @@ local function renderDo(state)
         line(itemIcon(m.itemID), (i == 1 and num() or "      ") .. ((m.source == "gather" and "Gather" or "Buy") .. " %s  |cff888888x%d|r"):format(itemName(m.itemID), buy),
             sub, buy == 0 and "|cff40c040done|r" or m.source == "gather" and "|cff888888gather|r" or money(m.unitCost * buy),
             { status = buy == 0 and ICON_OK or ICON_TODO, zebra = i % 2 == 0 })
+        if m.source == "vendor" and buy > 0 then
+            vendorHint(vendors[m.itemID], lastVendor)
+            lastVendor = vendors[m.itemID] and vendors[m.itemID].loc
+        end
     end
 
     -- 3. intermediates still to craft

@@ -14,13 +14,31 @@ end
 
 local function captureMerchant()
     local n = GetMerchantNumItems and GetMerchantNumItems() or 0
+    local sells = {}
     for i = 1, n do
         local itemID = GetMerchantItemID and GetMerchantItemID(i)
         local price, stack, available, extended = merchantItem(i)
         if itemID and price and price > 0 and not extended and available == -1 then
             ProfPathDB.vendor[itemID] = price / math.max(stack or 1, 1)
+            -- crafting materials only: what the "closest vendor" hints look up
+            if ns.Data and ns.Data.items[itemID] then sells[itemID] = true end
         end
     end
+    if not next(sells) then return end
+    -- Where this vendor stands, so "closest vendor" also knows vendors missing from the built-in list.
+    local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local pos = mapID and C_Map.GetPlayerMapPosition(mapID, "player")
+    if not pos then return end
+    local x, y = pos:GetXY()
+    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
+    local guid = UnitGUID and UnitGUID("npc")
+    -- Creature-0-server-instance-zone-npcID-spawn
+    local npcID = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+    local name = UnitName("npc") or "Vendor"
+    ProfPathDB.vendorLocs = ProfPathDB.vendorLocs or {}
+    ProfPathDB.vendorLocs[(npcID or name) .. "@" .. mapID] = { npcID = npcID, npc = name, mapID = mapID,
+        zone = info and info.name or "?", x = x, y = y, faction = UnitFactionGroup and UnitFactionGroup("player") or nil,
+        items = sells, t = time() }
 end
 
 -- Trainer list: store cost by recipe name, per profession name.
