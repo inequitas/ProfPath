@@ -20,18 +20,15 @@ minimap button: **Prepare → Plan → Do it**. Run `/pp help` for all commands.
 
 ## What's new
 
-**[v0.2.2](https://github.com/inequitas/ProfPath/releases/tag/v0.2.2): Settings, leftovers and a simpler Prepare tab** *(2026-11-26)*
+**[v0.2.3](https://github.com/inequitas/ProfPath/releases/tag/v0.2.3): Find the vendor** *(2026-11-30)*
 
-- **Settings:** all options in one place, in plain words (`/pp settings`, the Settings button, or
-  Options → AddOns → ProfPath).
-- **Leftovers:** the plan makes what it needs from what you have, like Heavy Leather from your Medium
-  Leather, or cured hides with vendor salt.
-- **Simpler Prepare tab:** gold and how far ahead are one click each.
-- The window remembers its position and can be locked or opened with your profession window.
-- The minimap route is drawn in the right place. Data for game build 1.60.1.71139.
+- **Closest vendor with a waypoint:** on the Do it tab, every material you buy from a vendor shows the
+  nearest vendor that sells it, how far away it is, and a Waypoint button. One stop for several
+  materials when it's not much further.
+- Uses Questie's database if you have Questie installed, and remembers every vendor you open.
 
-Earlier: **v0.2.1** picked the right trainer for each recipe and made plans steadier; **v0.2.0** added
-gathering routes for Mining, Herbalism and Skinning, skinning by level, fishing advice and a smarter planner.
+Earlier: **v0.2.2** added Settings, crafting from leftovers and a simpler Prepare tab; **v0.2.1** picked the
+right trainer for each recipe; **v0.2.0** added gathering routes, skinning by level and fishing advice.
 
 Earlier versions and full details: [CHANGELOG.md](CHANGELOG.md).
 
@@ -65,6 +62,7 @@ to a GitHub release. It needs the repository secrets `CF_API_KEY` (CurseForge AP
 - Trainer, ore, herb and creature locations: [Wowhead](https://www.wowhead.com/forever).
 - Recipe data and terrain: the game's data files via [wago.tools](https://wago.tools).
 - Gathering zones follow the WoW: Forever guides on Wowhead and [wow-professions.com](https://www.wow-professions.com/forever).
+- Vendor locations: [Questie](https://github.com/Questie/Questie)'s database, read from your own Questie install when you have it.
 
 ## License
 

@@ -2,7 +2,7 @@
 ## Title: ProfPath
 ## Notes: Cheapest profession leveling path from live auction prices.
 ## Author: inequitas
-## Version: 0.2.2
+## Version: 0.2.3
 ## X-License: MIT
 ## X-Curse-Project-ID: 1812869
 ## X-Wago-ID: rNkgrBNa
@@ -10,7 +10,7 @@
 ## X-Category: Professions
 ## SavedVariables: ProfPathDB
 ## IconTexture: Interface\AddOns\ProfPath\Media\icon
-## OptionalDeps: Auctionator, TradeSkillMaster
+## OptionalDeps: Auctionator, TradeSkillMaster, QuestieDB
 
 Data\Recipes.lua
 Data\Gather.lua

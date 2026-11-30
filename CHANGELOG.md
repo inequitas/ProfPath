@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.3: Find the vendor *(2026-11-30)*
+
+**Added**
+- **Closest vendor with a waypoint.** On the Do it tab, every material you buy from a vendor (thread, spices, salt, vials and so on) shows the nearest vendor that sells it, how far away it is, and a Waypoint button. If one vendor sells several of them and is at most 300 yards further, it sends you there for all of them. Only vendors friendly to your faction are offered.
+- **Uses Questie if you have it.** With Questie installed, ProfPath reads Questie's database to know every vendor and where it stands. Without it, ProfPath remembers every vendor you open, and otherwise suggests asking a city guard for Trade Goods.
+
 ## v0.2.2: Settings, leftovers and a simpler Prepare tab *(2026-11-26)*
 
 **Added**
