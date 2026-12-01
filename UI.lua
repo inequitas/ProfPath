@@ -545,6 +545,19 @@ local function vendorHint(v, prev, x0)
     y = y + math.max(26, ((type(h) == "number" and h > 12) and h or 12) + 10)
 end
 
+-- Where to get a rank: the trainer, or for ranks trainers don't teach (Expert First Aid and Cooking),
+-- the book and its closest vendor, or the quest giver.
+local function rankHint(profName, rankName, x0)
+    x0 = x0 or 62
+    local src = ns.Recipes.rankSource(profName, rankName)
+    if not (src and src.book) then return trainerHint(profName, rankName, x0) end
+    local v = ns.Recipes.vendorsFor(src.book)[1]
+    if v then return vendorHint(v, nil, x0) end
+    text("GameFontDisableSmall", x0, y, CONTENT - x0 - 8, ("Sold by %s.%s"):format(src.sellers or "vendors",
+        _G.LibQuestieDB and "" or " With Questie installed ProfPath can point you to the closest one."), "LEFT", true)
+    y = y + 30
+end
+
 -- ---------- tab 1: prepare ----------
 
 local function priceStatus(state)
@@ -572,7 +585,8 @@ local function renderPrepare(state)
     line(nil, "Trainer", info.trainerSeen and "Recipe costs and skill requirements are known."
         or ("Visit a %s trainer once so recipe costs are known."):format(prof.name), nil,
         { status = info.trainerSeen and ICON_OK or ICON_TODO })
-    trainerHint(prof.name, ns.Recipes.rankForSkill(prof.rank), 34, true)
+    -- Only while a trainer visit is still needed: afterwards the Rank row says where to go next.
+    if not info.trainerSeen then trainerHint(prof.name, ns.Recipes.rankForSkill(prof.rank), 34, true) end
 
     if not ns.Data.build then
         line(nil, "Recipe data", "Missing: reinstall ProfPath.", nil, { status = ICON_BAD })
@@ -665,13 +679,32 @@ local function renderPrepare(state)
     end
     local rankText = ("Your cap is %d."):format(prof.max or 0)
     if nextRank then
-        rankText = rankText .. (" Next: %s at skill %d and character level %d, about %s at a trainer%s.")
-            :format(nextRank.name, nextRank.req, nextRank.level, money(nextRank.cost),
+        rankText = rankText .. (" Next: %s at skill %d%s, about %s from %s%s.")
+            :format(nextRank.name, nextRank.req,
+                (nextRank.level or 0) > 1 and (" and character level %d"):format(nextRank.level) or "",
+                money(nextRank.cost), ns.Recipes.rankWhere(prof.name, nextRank.name),
                 nextRank.estimated and " (Classic values until a trainer shows it)" or "")
     end
-    local lvlOk = not state.rankBlocked
-    line(nil, "Rank", rankText .. (lvlOk and "" or ("  |cffff8800Your level is too low to plan past %d.|r"):format(prof.max or 0)),
-        nil, { status = lvlOk and ICON_OK or ICON_TODO })
+    -- What stops the plan at a cap, said plainly: the spending limit (it doesn't cover the rank's
+    -- cost) or your character level (the first rank you can't learn yet).
+    local warn = {}
+    local firstUp = state.rankUps and state.rankUps[1]
+    local b = state.budget
+    if firstUp and b and b.gold and b.gold < firstUp.cost and (state.target or 0) <= (prof.max or 0) then
+        warn[#warn + 1] = ("Your spending limit (%s) doesn't cover %s (%s), so the plan stops at %d. Raise it or use your gold to plan further.")
+            :format(moneyPlain(b.gold), firstUp.name, moneyPlain(firstUp.cost), prof.max or 0)
+    end
+    local blk = state.rankBlocked
+    if blk then
+        local capBefore = prof.max or 0
+        for _, rk in ipairs(state.rankUps or {}) do capBefore = rk.cap end
+        warn[#warn + 1] = ("%s needs character level %d, so plans stop at %d until then.")
+            :format(blk.name, blk.level, capBefore)
+    end
+    line(nil, "Rank", rankText .. (#warn > 0 and ("  |cffff8800" .. table.concat(warn, " ") .. "|r") or ""),
+        nil, { status = #warn == 0 and ICON_OK or ICON_TODO })
+    -- Where to get the next rank once you have the skill for it (trainer, book vendor or quest giver).
+    if nextRank and (prof.rank or 0) >= nextRank.req then rankHint(prof.name, nextRank.name, 34) end
     y = y + 8
 
     button("Next:  see the plan  >", CONTENT - 200, 196, function() UI.setTab(2) end)
@@ -715,8 +748,12 @@ end
 -- A "train the next rank" row, shown between the steps where it is needed.
 local ICON_BOOK = "Interface\\Icons\\INV_Misc_Book_11"
 local function rankRow(rk, fromCap, opts, profName)
-    local loc = profName and ns.Recipes.trainerFor(profName, rk.name)
-    line(ICON_BOOK, ("|cffffd100At skill %d:|r  train %s at a trainer"):format(rk.req, rk.name),
+    local src = profName and ns.Recipes.rankSource(profName, rk.name)
+    local loc = profName and not (src and src.book) and ns.Recipes.trainerFor(profName, rk.name)
+    local how = src and src.book and ("learn %s from the book \"%s\""):format(rk.name, src.bookName)
+        or src and src.quest and ("learn %s through the quest \"%s\""):format(rk.name, src.quest)
+        or ("train %s at a trainer"):format(rk.name)
+    line(ICON_BOOK, ("|cffffd100At skill %d:|r  %s"):format(rk.req, how),
         ("cap %d -> %d  -  needs character level %d%s%s"):format(fromCap, rk.cap, rk.level,
             rk.estimated and "  -  Classic values until a trainer shows it" or "",
             loc and ("  -  " .. loc.npc .. ", " .. loc.zone) or ""),
@@ -1255,10 +1292,14 @@ local function renderDo(state)
     local rk = res.rankUps and res.rankUps[1]
     if rk and (prof.rank or 0) >= rk.req then
         section("|cffffd100Rank up first|r")
-        line(ICON_BOOK, num() .. ("Train %s at a %s trainer"):format(rk.name, prof.name),
+        local src = ns.Recipes.rankSource(prof.name, rk.name)
+        local title = src and src.book and ("Learn %s from the book \"%s\""):format(rk.name, src.bookName)
+            or src and src.quest and ("Learn %s through the quest \"%s\""):format(rk.name, src.quest)
+            or ("Train %s at a %s trainer"):format(rk.name, prof.name)
+        line(ICON_BOOK, num() .. title,
             ("cap %d -> %d. ProfPath re-plans with the new recipes as soon as you have it."):format(prof.max or 0, rk.cap),
             money(rk.cost), { status = ICON_TODO, highlight = true })
-        trainerHint(prof.name, rk.name)
+        rankHint(prof.name, rk.name)
     end
     section(("Now:  %s  |cff33ccff%d -> %d|r"):format(r.name or "?", st.fromSkill, st.toSkill))
 

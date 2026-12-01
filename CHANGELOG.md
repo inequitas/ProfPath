@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+- **Expert and Artisan First Aid and Cooking.** Their trainers only teach up to 150, but ProfPath sent you to them anyway. Expert now points to its book ("Expert First Aid - Under Wraps" or the "Expert Cookbook") and the closest vendor that sells it. Artisan First Aid points to the quest "Triage" and its doctor, and Artisan Cooking to Dirge Quikcleave in Gadgetzan.
+- **The Expert books need no character level**, so the plan no longer stops at 150 below level 20.
+- **Clearer Rank line on Prepare.** It now says what stops the plan: a spending limit that doesn't cover the next rank, or the character level a later rank needs. Once you have visited a trainer, Prepare no longer suggests one.
+
 ## v0.2.3: Find the vendor *(2026-11-30)*
 
 **Added**

@@ -383,6 +383,30 @@ do
     ns.UI.setTab(1)                                                   -- trainer hint with alternative renders
     ns.UI.setTab(1); ns.UI.setTab(2)
 
+    -- First Aid / Cooking: trainers stop at Journeyman. Expert is a book, Artisan a quest or master.
+    assert(#ns.Recipes.trainersFor("First Aid", "Expert") == 0, "no First Aid trainer offered for Expert")
+    assert(ns.Recipes.rankSource("First Aid", "Expert").book == 16084, "Expert First Aid is a book")
+    assert(ns.Recipes.rankWhere("First Aid", "Expert"):find("Under Wraps"), ns.Recipes.rankWhere("First Aid", "Expert"))
+    near = ns.Recipes.trainerFor("First Aid", "Artisan")
+    assert(near and near.npc == "Doctor Gustaf VanHowzen", "Artisan First Aid (Alliance): " .. tostring(near and near.npc))
+    near = ns.Recipes.trainerFor("Cooking", "Artisan")
+    assert(near and near.npc == "Dirge Quikcleave", "Artisan Cooking: " .. tostring(near and near.npc))
+    assert(#ns.Recipes.trainersFor("Cooking", "Expert") == 0, "no Cooking trainer offered for Expert")
+    near = ns.Recipes.trainerFor("First Aid", "Journeyman")
+    assert(near and near.title == "First Aid Trainer" or near.title == "Physician", "Journeyman still at a trainer")
+    -- recipes (Silk Bandage, skill 150) are still taught by the usual trainers
+    assert(#ns.Recipes.trainersFor("First Aid", "Expert", true) > 0, "First Aid recipes from trainers")
+    assert(ns.Recipes.rankWhere("Tailoring", "Expert") == "a trainer", "normal professions unchanged")
+    -- the Expert book has no level requirement: a level 12 character can plan past 150
+    local fa = ns.Recipes.rankPath({ name = "First Aid", max = 150, rank = 150 }, 225, 12)
+    assert(fa[1] and fa[1].name == "Expert" and fa[1].level == 1 and fa[1].cost == 10000 and not fa[1].estimated,
+        "Expert First Aid from the book, any level")
+    local _, _, blockedT = ns.Recipes.rankPath({ name = "Tailoring", max = 150, rank = 150 }, 225, 12)
+    assert(blockedT and blockedT.name == "Expert", "trainer ranks still need level 20")
+    local _, capFA, blockedFA = ns.Recipes.rankPath({ name = "First Aid", max = 150, rank = 150 }, 300, 12)
+    assert(capFA == 225 and blockedFA and blockedFA.name == "Artisan" and blockedFA.level == 35,
+        "First Aid at level 12: up to 225, Artisan blocked by level")
+
     -- vendors: the closest one selling it, one stop for several items, vendors you opened
     local realVD = ns.VendorData
     ns.VendorData = {

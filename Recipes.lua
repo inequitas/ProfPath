@@ -211,8 +211,12 @@ function R.rankPath(prof, want, playerLevel)
     for _, rk in ipairs(R.RANKS) do
         if rk.cap > cap and want > cap then
             local c = captured[rk.name]
-            local e = { name = rk.name, cap = rk.cap, req = c and c.req or rk.req, level = c and c.level or rk.level,
-                cost = c and c.cost or rk.cost, estimated = c == nil }
+            -- ranks from a book (Expert First Aid, Cooking): level and price from the game data
+            local src = R.RANK_SOURCES[prof.name] and R.RANK_SOURCES[prof.name][rk.name]
+            local known = src and src.book
+            local e = { name = rk.name, cap = rk.cap, req = c and c.req or rk.req,
+                level = c and c.level or known and src.level or rk.level,
+                cost = c and c.cost or known and src.cost or rk.cost, estimated = c == nil and not known }
             if playerLevel and playerLevel < e.level then blocked = e; break end
             list[#list + 1] = e
             cap = rk.cap
@@ -283,11 +287,21 @@ function R.trainersFor(profName, rankName, forRecipe)
     local need = rankName and RANK_CAP[rankName]
     local pc, px, py = playerWorldPos()
     local list = {}
-    for _, loc in ipairs(knownTrainers(profName)) do
+    -- A rank the usual trainers don't teach (First Aid, Cooking): only its own NPC, plus any trainer
+    -- actually seen offering it in game. A book rank has no trainer at all.
+    local special = rankName and not forRecipe and R.RANK_SOURCES[profName] and R.RANK_SOURCES[profName][rankName]
+    local trainers = knownTrainers(profName)
+    if special then
+        local src = R.rankSource(profName, rankName)
+        if src.loc then trainers[#trainers + 1] = { npc = src.loc.npc, mapID = src.loc.mapID, x = src.loc.x,
+            y = src.loc.y, zone = src.loc.zone, title = src.quest and ("quest: " .. src.quest) or "",
+            ranks = { [rankName] = true } } end
+    end
+    for _, loc in ipairs(trainers) do
         -- forRecipe: a trainer seen offering the rank training need not teach that rank's recipes
         -- (a Journeyman trainer can list Expert), so only its title counts.
         local seenTeaches = rankName and not forRecipe and loc.ranks and loc.ranks[rankName]
-        local titleOk = not need or (loc.cap or 0) == 0 or loc.cap >= need
+        local titleOk = not special and (not need or (loc.cap or 0) == 0 or loc.cap >= need)
         if seenTeaches or titleOk then
             local c, wx, wy = worldPos(loc.mapID, loc.x, loc.y)
             local dist = (pc and c == pc) and math.sqrt((wx - px) ^ 2 + (wy - py) ^ 2) or nil
@@ -305,6 +319,70 @@ function R.trainersFor(profName, rankName, forRecipe)
         return (a.loc.zone or "") .. a.loc.npc < (b.loc.zone or "") .. b.loc.npc
     end)
     return list
+end
+
+-- ---------- ranks that trainers don't teach ----------
+-- First Aid and Cooking trainers only teach Apprentice and Journeyman (seen in game: Arnok, Mary Edras,
+-- Nissa Firestone and Thamner Pol list nothing past Journeyman). Expert comes from a book sold by
+-- vendors (item IDs from the game data); Artisan from a quest giver or a single master trainer.
+-- npc coordinates are a fallback: Questie's spawn data replaces them when it is installed.
+R.RANK_SOURCES = {
+    ["First Aid"] = {
+        -- level 1: the books and their spells have no level requirement in the game data
+        Expert = { book = 16084, bookName = "Expert First Aid - Under Wraps", level = 1, cost = 10000,
+            sellers = { Alliance = "Deneb Walker in Stromgarde (Arathi Highlands)",
+                Horde = "Balai Lok'Wein in Brackenwall Village (Dustwallow Marsh)" } },
+        Artisan = { quest = "Triage", npcs = {
+            Alliance = { npcID = 12939, npc = "Doctor Gustaf VanHowzen", mapID = 1445, x = 0.678, y = 0.488, zone = "Dustwallow Marsh" },
+            Horde = { npcID = 12920, npc = "Doctor Gregory Victor", mapID = 1417, x = 0.734, y = 0.368, zone = "Arathi Highlands" } } },
+    },
+    Cooking = {
+        Expert = { book = 16072, bookName = "Expert Cookbook", level = 1, cost = 10000,
+            sellers = { Alliance = "cooking supply vendors such as Shandrina (Ashenvale) or Kriggon Talsone (Westfall)",
+                Horde = "cooking supply vendors such as Wulan (Desolace)" } },
+        Artisan = { npcs = {
+            any = { npcID = 8125, npc = "Dirge Quikcleave", mapID = 1446, x = 0.526, y = 0.282, zone = "Tanaris" } } },
+    },
+}
+
+-- Where an NPC stands, from Questie's database when installed: { mapID, x, y, zone } or nil.
+local function questieSpawn(npcID)
+    local QDB = _G.LibQuestieDB
+    if not (QDB and QDB.Npc and QDB.Npc.Get) then return nil end
+    local ok, spawns = pcall(QDB.Npc.Get, npcID, "spawns")
+    for areaID, points in pairs(ok and type(spawns) == "table" and spawns or {}) do
+        local z = ns.Zones and ns.Zones[areaID]
+        local p = type(points) == "table" and points[1]
+        if z and p and p[1] and p[2] and p[1] >= 0 then
+            return { mapID = z[1], x = p[1] / 100, y = p[2] / 100, zone = z[2] }
+        end
+    end
+end
+
+-- How a rank is learned when it isn't from the usual trainers, or nil (normal trainer rank).
+-- Returns { book, bookName, sellers (text) } or { quest, loc (the NPC, for a waypoint) }.
+function R.rankSource(profName, rankName)
+    local src = R.RANK_SOURCES[profName] and R.RANK_SOURCES[profName][rankName]
+    if not src then return nil end
+    local faction = UnitFactionGroup and UnitFactionGroup("player") or nil
+    if src.book then
+        return { book = src.book, bookName = src.bookName,
+            sellers = src.sellers and (src.sellers[faction] or src.sellers.Alliance) }
+    end
+    local n = src.npcs[faction] or src.npcs.any or src.npcs.Alliance
+    local loc = { npc = n.npc, npcID = n.npcID, mapID = n.mapID, x = n.x, y = n.y, zone = n.zone }
+    local q = questieSpawn(n.npcID)
+    if q then loc.mapID, loc.x, loc.y, loc.zone = q.mapID, q.x, q.y, q.zone end
+    return { quest = src.quest, loc = loc }
+end
+
+-- One line on where to get a rank: "the book X from a vendor", "the quest Y from Z", or "a trainer".
+function R.rankWhere(profName, rankName)
+    local s = R.rankSource(profName, rankName)
+    if not s then return "a trainer" end
+    if s.book then return ("the book \"%s\", sold by vendors"):format(s.bookName) end
+    if s.quest then return ("the quest \"%s\" from %s, %s"):format(s.quest, s.loc.npc, s.loc.zone) end
+    return ("%s, %s"):format(s.loc.npc, s.loc.zone)
 end
 
 -- Lowest trainer rank that can teach a recipe needing `skill`: a trainer teaches recipes below its

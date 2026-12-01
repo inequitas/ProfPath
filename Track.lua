@@ -63,8 +63,11 @@ local function onSkillUp(profName, old, new)
     -- Reached the skill to train the next rank: say so once, then re-plan after training.
     local nextRank = st.rankUps and st.rankUps[1]
     if nextRank and old < nextRank.req and new >= nextRank.req then
-        alert(("You can train %s %s now (cap %d -> %d). Visit a trainer; ProfPath re-plans with the new recipes.")
-            :format(nextRank.name, profName, st.prof and st.prof.max or 0, nextRank.cap))
+        local special = ns.Recipes.rankSource(profName, nextRank.name)
+        alert((special and "You can learn %s %s now (cap %d -> %d), from %s. ProfPath re-plans with the new recipes."
+            or "You can train %s %s now (cap %d -> %d). Visit a trainer; ProfPath re-plans with the new recipes.")
+            :format(nextRank.name, profName, st.prof and st.prof.max or 0, nextRank.cap,
+                special and ns.Recipes.rankWhere(profName, nextRank.name) or nil))
         return
     end
     if not (before and before.prof == profName and st.prof and st.prof.name == profName) then return end
