@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.4: Craft or buy *(2026-12-04)*
 
 **Added**
 - **Craft or buy?** When a plan has you craft a material for a minute or more (such as 100 bolts of cloth), the Plan tab shows what that saves, how much of your gold that is and how long it takes. Pick "Craft them (cheapest)" or "Buy them (fastest)"; Do it follows your choice.

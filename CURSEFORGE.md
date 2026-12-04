@@ -10,13 +10,17 @@ Made for **WoW: Forever**.
 
 ## What's new
 
-**v0.2.3: Find the vendor** *(2026-11-30)*
+**v0.2.4: Craft or buy** *(2026-12-04)*
 
-- **Closest vendor with a waypoint:** on the Do it tab, every material you buy from a vendor shows the nearest vendor that sells it, how far away it is, and a Waypoint button. One stop for several materials when it's not much further.
-- Uses Questie's database if you have Questie installed, and remembers every vendor you open.
+- **Craft or buy?** If crafting a material takes a while (100 bolts, for example), the Plan tab shows what it saves and how long it takes, and you pick cheapest or fastest.
+- **Uses what you own first:** if you can level with materials already in your bags, the plan starts there when that's cheaper.
+- **Skill points from crafting materials** (bolts, cured hides) now count, so you need fewer crafts.
+- **Live auction prices:** your own auction house searches update the plan's prices.
+- **Steadier while you craft:** batches stay put, and no more flashing "Calculating".
+- **Right place to learn Expert and Artisan First Aid and Cooking.**
 
-Earlier: **v0.2.2** added Settings, crafting from leftovers and a simpler Prepare tab; **v0.2.1** picked the
-right trainer for each recipe; **v0.2.0** added gathering routes, skinning by level and fishing advice.
+Earlier: **v0.2.3** added the closest vendor with a waypoint; **v0.2.2** added Settings and crafting from leftovers;
+**v0.2.1** picked the right trainer for each recipe; **v0.2.0** added gathering routes, skinning by level and fishing advice.
 
 Full history: [changelog on GitHub](https://github.com/inequitas/ProfPath/blob/main/CHANGELOG.md).
 
