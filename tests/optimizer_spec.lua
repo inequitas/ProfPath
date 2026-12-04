@@ -582,6 +582,21 @@ test("dominated: crafting an intermediate counts as its cheaper price", function
     assert(not O.dominated(ctx, 1.5)[B], "B is cheap via crafting")
 end)
 
+test("owning some bolts doesn't make buying the rest look cheap", function()
+    -- Linen Bag: 60 bolts owned; a new bolt costs 54 on the AH or 2 cloth at 20
+    local bag = R{ id = 1, yellow = 30, gray = 65, productID = 4238, reagents = { { 2996, 3 }, { 2320, 3 } } }
+    local bolt = R{ id = 2, yellow = 25, gray = 37, productID = 2996, reagents = { { 2589, 2 } } }
+    local own = { [2996] = 60 }
+    local res = O.optimize(ctxWith({ [2589] = 20, [2996] = 54, [2320] = 10 }, { bag, bolt },
+        { skill = 48, target = 60, owned = own, free = own }))
+    local by = {}
+    for _, sh in ipairs(res.shopping) do by[sh.itemID] = sh end
+    eq(by[2996].needed, 60, "owned bolts are used"); eq(by[2996].buy, 0, "no bolts bought")
+    assert(by[2589] and by[2589].buy > 0, "cloth bought for the rest")
+    local st = res.steps[1]
+    local short, used, left = O.remaining(st.recipe, 26, st.intermediates, function(id) return own[id] or 0 end)
+    eq(used[2996], 60); eq(left[bolt], 18, "bolts to craft"); eq(short[2589], 36, "cloth to buy"); eq(short[2996], nil)
+end)
 test("random instances: pruning never loses the optimum", function()
     math.randomseed(7)
     local worse = 0

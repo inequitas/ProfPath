@@ -6,6 +6,8 @@
 - **Expert and Artisan First Aid and Cooking.** Their trainers only teach up to 150, but ProfPath sent you to them anyway. Expert now points to its book ("Expert First Aid - Under Wraps" or the "Expert Cookbook") and the closest vendor that sells it. Artisan First Aid points to the quest "Triage" and its doctor, and Artisan Cooking to Dirge Quikcleave in Gadgetzan.
 - **The Expert books need no character level**, so the plan no longer stops at 150 below level 20.
 - **Clearer Rank line on Prepare.** It now says what stops the plan: a spending limit that doesn't cover the next rank, or the character level a later rank needs. Once you have visited a trainer, Prepare no longer suggests one.
+- **Crafts bolts when that's cheaper, also when you already own some.** Owning part of a craftable material (such as 60 Bolts of Linen Cloth) made ProfPath buy the rest ready-made, even when crafting them cost less. It now uses the ones you have and crafts the rest.
+- **Clearer shopping list on Do it.** Materials now read "have 60 of 78, buy 18 more", and a batch shows what is left to buy instead of the cost of all its materials.
 
 ## v0.2.3: Find the vendor *(2026-11-30)*
 

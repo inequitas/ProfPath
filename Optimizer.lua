@@ -202,11 +202,21 @@ end
 
 -- Expand crafts into the raw materials to buy, following "craft" sources recursively.
 -- Also returns how often each intermediate recipe must be crafted: { [recipe] = crafts }.
-local function shoppingList(steps, unitCost)
-    local need, crafted = {}, {}
+-- stock (optional) = { [itemID] = units you own }: a crafted item (bolts) comes out of it first, and
+-- only the rest is crafted.
+local function shoppingList(steps, unitCost, stock)
+    local need, crafted, left = {}, {}, {}
+    for id, n in pairs(stock or {}) do left[id] = n end
     local function add(itemID, qty)
         local _, src, via = unitCost(itemID)
         if src == "craft" then
+            local take = math.min(left[itemID] or 0, qty)
+            if take > 0 then
+                left[itemID] = left[itemID] - take
+                need[itemID] = (need[itemID] or 0) + take
+                qty = qty - take
+                if qty <= 1e-9 then return end
+            end
             local crafts = qty / (via.productQty or 1)
             crafted[via] = (crafted[via] or 0) + crafts
             for _, rg in ipairs(via.reagents) do add(rg[1], rg[2] * crafts) end
@@ -240,6 +250,8 @@ local function convertFree(need, crafted, producers, free, unitCost)
         for _, r in ipairs(producers[itemID] or {}) do
             local qty = need[itemID] or 0
             if qty <= 0 then break end
+            -- a crafted item on the list is only what you already own of it: nothing to convert
+            if select(2, unitCost(itemID)) == "craft" then break end
             local k = math.ceil(qty / (r.productQty or 1) - 1e-9) -- crafts wanted
             local stockIDs, buyPer, anyStock = {}, 0, false
             for _, rg in ipairs(r.reagents) do
@@ -387,7 +399,10 @@ local function optimizeWith(ctx, zeroFree)
             need = shoppingList(steps, unitCost)
         end
     end
-    local _, crafted = shoppingList(steps, unitCost)
+    local inBags = {} -- free stock that is really there
+    for id, n in pairs(stockFree) do inBags[id] = math.min(n, owned[id] or 0) end
+    local crafted
+    need, crafted = shoppingList(steps, unitCost, inBags)
     local partial = ctx.noConvert and {} or convertFree(need, crafted, producers, stockFree, unitCost)
 
     -- Shopping list with what it really costs to buy the quantity (walking the AH order book).

@@ -1353,21 +1353,29 @@ local function renderDo(state)
     end
     local scale = batchCrafts and batchCrafts / st.expectedCrafts or 1
 
-    -- 2. buy what this step (or this batch) needs
-    if batchCrafts then
-        local batches = math.ceil(crafts / batchCrafts)
-        tex(nil, 0, y, CONTENT, 40, 1, 0.82, 0, 0.12)
-        tex(nil, 0, y, 3, 40, 1, 0.82, 0, 0.9)
-        text("GameFontHighlight", 10, y + 5, CONTENT - 16, ("Batch 1 of ~%d:  buy for |cffffffff%d crafts|r (about %s)")
-            :format(batches, batchCrafts, money(st.cash * scale)))
-        text("GameFontDisableSmall", 10, y + 22, CONTENT - 16,
-            "Craft them, vendor the results, then come back: this list updates from your bags for the next batch.")
-        y = y + 46
-    end
     -- Work out what is still missing, top-down from what is in your bags: reagents of the recipe
     -- first come out of the bags; any shortfall of a crafted reagent (e.g. Cured Light Hide) becomes
     -- crafts, and only those crafts need raw materials. So hides already crafted are never re-bought.
     local short, used, craftsLeft = ns.Optimizer.remaining(r, batchCrafts or crafts, st.intermediates, bagCount)
+
+    -- 2. buy what this step (or this batch) needs
+    if batchCrafts then
+        local toPay, toGet = 0, 0 -- what is left to buy now, the same sums as the rows below
+        for _, m in ipairs(st.materials) do
+            local n = math.ceil((short[m.itemID] or 0) - 1e-9)
+            toGet = toGet + n
+            if m.source ~= "gather" then toPay = toPay + m.unitCost * n end
+        end
+        local batches = math.ceil(crafts / batchCrafts)
+        tex(nil, 0, y, CONTENT, 40, 1, 0.82, 0, 0.12)
+        tex(nil, 0, y, 3, 40, 1, 0.82, 0, 0.9)
+        text("GameFontHighlight", 10, y + 5, CONTENT - 16, ("Batch 1 of ~%d:  |cffffffff%d crafts|r  -  %s")
+            :format(batches, batchCrafts, toGet == 0 and "you have all the materials"
+                or toPay > 0 and ("%s left to buy"):format(money(toPay)) or "materials left to gather"))
+        text("GameFontDisableSmall", 10, y + 22, CONTENT - 16,
+            "Craft them, vendor the results, then come back: this list updates from your bags for the next batch.")
+        y = y + 46
+    end
 
     -- Closest vendor for what still has to be bought from one (one stop if it's not much further).
     local vendorIDs = {}
@@ -1382,7 +1390,9 @@ local function renderDo(state)
         local have, use = bagCount(m.itemID), used[m.itemID] or 0
         local sub
         if buy == 0 and use == 0 then sub = "not needed: covered by what you already crafted"
-        else sub = ("have %d, using %d  -  %s  -  %s each"):format(have, use, SOURCE[m.source] or "?", money(m.unitCost)) end
+        elseif buy == 0 then sub = ("have %d, need %d"):format(have, use)
+        else sub = ("have %d of %d, %s %d more  -  %s  -  %s each"):format(use, use + buy,
+            m.source == "gather" and "gather" or "buy", buy, SOURCE[m.source] or "?", money(m.unitCost)) end
         line(itemIcon(m.itemID), (i == 1 and num() or "      ") .. ((m.source == "gather" and "Gather" or "Buy") .. " %s  |cff888888x%d|r"):format(itemName(m.itemID), buy),
             sub, buy == 0 and "|cff40c040done|r" or m.source == "gather" and "|cff888888gather|r" or money(m.unitCost * buy),
             { status = buy == 0 and ICON_OK or ICON_TODO, zebra = i % 2 == 0 })
