@@ -354,7 +354,7 @@ end
 
 -- Panel with a scroll area, built on first show.
 local function makePanel(parent, top)
-    local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+    local scroll = ns.makeScroll(parent)
     scroll:SetPoint("TOPLEFT", 10, -(top or 10))
     scroll:SetPoint("BOTTOMRIGHT", -30, 10)
     local child = CreateFrame("Frame", nil, scroll)

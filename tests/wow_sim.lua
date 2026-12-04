@@ -786,4 +786,85 @@ do
     assert(not ns.UI.busyFor, "overlay gone after both")
     debugprofilestop = nil
 end
+
+-- Plan tab: craft the bolts (cheapest) or buy them ready-made (fastest)
+do
+    ns.Data.castTime = ns.Data.castTime or {}
+    ns.Data.castTime[3915] = 60000
+    ProfPathDB.prices[2589] = { unit = 20, t = time(), book = { { 20, 99999 } } }
+    ProfPathDB.prices[2996] = { unit = 60, t = time(), book = { { 60, 99999 } } }
+    ns.uncommitPlan()
+    ns.UI.setTab(2)
+    local function row() return ns.Optimizer.craftOrBuy(ns.state.result, ns.state.makeCtx(), 60)[1] end
+    local r = row()
+    assert(r and r.itemID == 2996 and not r.buying, "bolts offered as a choice")
+    ns.commitPlan()
+    local rec = { relist = nil, left = 0 }
+    ns.Recipes.char().batch = { [1] = rec }
+    ns.setBuyReady(2996, true)
+    assert(row().buying and #ns.state.result.intermediates == 0, "locked plan buys the bolts")
+    assert(rec.relist, "a started batch takes over the choice")
+    ns.Recipes.char().batch = nil
+    ns.UI.setTab(3); ns.UI.setTab(2)
+    ns.setBuyReady(2996, false)
+    assert(not row().buying, "back to crafting")
+    ns.setBuyReady(2996, true)
+    ns.uncommitPlan()
+    assert(not row().buying, "New plan asks again")
+end
+-- a locked step that uses up your own cloth ends when the cloth runs out
+do
+    local ch, rank, bags = ns.Recipes.char(), simRank, simBags
+    simRank = 10
+    local opt = ProfPathDB.options
+    local function first(cloth)
+        simBags = { [2589] = cloth }
+        ch.stock.Tailoring = { [2589] = cloth }
+        ch.commit.Tailoring = { ids = { [3915] = true, [2387] = true }, target = 30, t = time(),
+            steps = { { 10, 20, 3915, true }, { 20, 30, 2387 } }, range = opt.range or false, fixed = opt.target or false }
+        ns.recalc()
+        assert(ns.state.committed, "still locked")
+        return ns.state.result.steps[1]
+    end
+    local st = first(40)
+    assert(st.recipe.id == 3915 and st.toSkill == 20, "cloth for 20 bolts: bolts to 20")
+    st = first(8)
+    assert(st.recipe.id == 3915 and st.toSkill == 14, "cloth for 4 bolts: bolts to 14")
+    assert(first(0).recipe.id == 2387, "no cloth left: next step")
+    ch.commit.Tailoring, ch.stock.Tailoring, simRank, simBags = nil, nil, rank, bags
+    ns.recalc()
+end
+
+-- scroll bar: handle as long as the visible part of the page, drags the right way, gone when all fits
+do
+    local range, at, len, offset, shown, cy, down = 100, 0, nil, nil, nil, 900, true
+    local sc = ns.makeScroll(newFrame())
+    local run = function(f, k, ...) return f.scripts[k](f, ...) end
+    sc.GetVerticalScrollRange = function() return range end
+    sc.GetHeight = function() return 400 end
+    sc.GetVerticalScroll = function() return at end
+    sc.SetVerticalScroll = function(self, v) if v ~= at then at = v; run(self, "OnVerticalScroll") end end
+    sc.track.GetHeight = function() return 400 end
+    sc.track.GetEffectiveScale = function() return 2 end
+    sc.track.SetShown = function(_, s) shown = s end
+    sc.thumb.SetHeight = function(_, h) len = h end
+    sc.thumb.SetPoint = function(_, _, _, _, _, o) offset = o end
+    sc.thumb.GetTop = function() return 450 end
+    allowed.IsMouseButtonDown = true
+    local cursor = GetCursorPosition
+    GetCursorPosition = function() return 0, cy end
+    IsMouseButtonDown = function() return down end
+    run(sc, "OnScrollRangeChanged")
+    assert(shown and len == 320 and offset == 0, "80% visible: handle 80% of the bar, at the top")
+    run(sc.thumb, "OnMouseDown")
+    cy = 900 - 2 * 40; run(sc.thumb, "OnUpdate")           -- drag 40 down (of 80)
+    assert(at == 50 and offset == -40, "dragging down scrolls down, and the handle follows the mouse")
+    cy = 0; run(sc.thumb, "OnUpdate"); assert(at == 100, "stops at the end")
+    cy = 2000; run(sc.thumb, "OnUpdate"); assert(at == 0, "stops at the top")
+    down = false; run(sc.thumb, "OnUpdate"); assert(not sc.thumb.scripts.OnUpdate, "released")
+    run(sc, "OnMouseWheel", -1); assert(at == 60, "wheel down scrolls down")
+    range = 30; run(sc, "OnScrollRangeChanged"); assert(at == 30, "page got shorter")
+    range = 0; run(sc, "OnScrollRangeChanged"); assert(shown == false and at == 0, "everything fits: no bar")
+    GetCursorPosition, IsMouseButtonDown = cursor, nil
+end
 print("sim ok")

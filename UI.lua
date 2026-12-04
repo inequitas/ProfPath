@@ -137,7 +137,7 @@ local function build()
     barText:SetPoint("CENTER")
     bar:Hide()
 
-    local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+    local scroll = ns.makeScroll(frame)
     UI.scroll = scroll
     scroll:SetPoint("TOPLEFT", 12, -62)
     scroll:SetPoint("BOTTOMRIGHT", -32, 12)
@@ -277,6 +277,66 @@ function UI.setTab(i)
         return
     end
     if lastState then UI.show(lastState) end
+end
+
+-- Scroll area with its own scroll bar: the handle is as long as the part of the page you can see, and
+-- there is no bar when everything fits. (The game's slider drags the wrong way with a resized handle.)
+function ns.makeScroll(parent)
+    local scroll = CreateFrame("ScrollFrame", nil, parent)
+    local track = CreateFrame("Button", nil, scroll)
+    track:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 8, 0)
+    track:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 8, 0)
+    track:SetWidth(12)
+    local bg = track:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(); bg:SetColorTexture(1, 1, 1, 0.06)
+    local thumb = CreateFrame("Button", nil, track)
+    thumb:SetWidth(12)
+    local knob = thumb:CreateTexture(nil, "ARTWORK")
+    knob:SetAllPoints(); knob:SetColorTexture(0.75, 0.6, 0.2, 0.8)
+    scroll.track, scroll.thumb = track, thumb
+
+    local function sizes() -- page hidden below, page visible, handle length, room for the handle to move
+        local range, seen, h = scroll:GetVerticalScrollRange() or 0, scroll:GetHeight() or 0, track:GetHeight() or 0
+        local len = seen > 0 and math.max(24, h * seen / (seen + range)) or 24
+        return range, seen, len, math.max(h - len, 1)
+    end
+    local function scrollTo(v)
+        scroll:SetVerticalScroll(math.max(0, math.min(v, (sizes()))))
+    end
+    local function update()
+        local range, _, len, room = sizes()
+        track:SetShown(range >= 1)
+        local v = scroll:GetVerticalScroll() or 0
+        if v > range then scroll:SetVerticalScroll(range); v = range end -- the page got shorter
+        thumb:SetHeight(len)
+        thumb:ClearAllPoints()
+        thumb:SetPoint("TOP", track, "TOP", 0, range >= 1 and -room * v / range or 0)
+    end
+    scroll:SetScript("OnScrollRangeChanged", update)
+    scroll:SetScript("OnVerticalScroll", update)
+    scroll:SetScript("OnSizeChanged", update)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(_, delta) scrollTo((scroll:GetVerticalScroll() or 0) - delta * 60) end)
+
+    local function cursorY()
+        local _, cy = GetCursorPosition()
+        return cy / (track:GetEffectiveScale() or 1)
+    end
+    thumb:SetScript("OnMouseDown", function(self)
+        local y0, v0 = cursorY(), scroll:GetVerticalScroll() or 0
+        self:SetScript("OnUpdate", function()
+            if not IsMouseButtonDown("LeftButton") then self:SetScript("OnUpdate", nil) return end
+            local range, _, _, room = sizes()
+            scrollTo(v0 + (y0 - cursorY()) * range / room) -- screen y goes up: dragging down scrolls down
+        end)
+    end)
+    thumb:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+    track:SetScript("OnClick", function() -- beside the handle: one page up or down
+        local _, seen = sizes()
+        local above = cursorY() > (thumb:GetTop() or 0)
+        scrollTo((scroll:GetVerticalScroll() or 0) + (above and -seen or seen))
+    end)
+    return scroll
 end
 
 -- ---------- layout engine: pooled widgets placed top-down in the scroll child ----------
@@ -826,7 +886,7 @@ local function renderStepDetail(st)
     end
     local back = r.productID and (" Vendoring them returns %s."):format(money(st.sellBack)) or ""
     f = text("GameFontDisableSmall", x0, y + 2, CONTENT - x0 - 4,
-        ("This step: spend %s on materials.%s"):format(money(st.cash), back), "LEFT", true)
+        ("This step: spend %s on materials.%s"):format(money(st.pay), back), "LEFT", true)
     y = y + f:GetStringHeight() + 10
 end
 
@@ -1132,6 +1192,37 @@ local function gatherNote(prof)
     return kind
 end
 
+-- Materials that take a while to craft: cheapest (craft them) or fastest (buy them ready-made)?
+local function craftOrBuyRows(state)
+    if not state.makeCtx then return end
+    local ctx = state.makeCtx()
+    local list = ns.Optimizer.craftOrBuy(state.result, ctx, 60)
+    -- "buy" choices that no longer show up (buying can change the plan): keep a way back
+    local listed, hidden = {}, {}
+    for _, c in ipairs(list) do listed[c.itemID] = true end
+    for id in pairs(ctx.buyReady or {}) do if not listed[id] then hidden[#hidden + 1] = id end end
+    if #list + #hidden == 0 then return end
+    table.sort(hidden)
+    section("Craft or buy?")
+    local gold = GetMoney and GetMoney() or 0
+    for _, c in ipairs(list) do
+        local share = gold > 0 and floor(c.saves / gold * 100 + 0.5)
+        local part = not share and "" or share >= 100 and ", more than all your gold"
+            or (", %s of your gold"):format(share < 1 and "under 1%" or share .. "%")
+        para(("|cffffffff%d %s:|r crafting saves about %s%s, and takes about %d min."):format(c.units, itemName(c.itemID),
+            money(c.saves), part, math.max(1, floor(c.secs / 60 + 0.5))))
+        choiceRow(4, 190, { { false, "Craft them (cheapest)" }, { true, "Buy them (fastest)" } }, c.buying,
+            function(v) if v ~= c.buying then ns.setBuyReady(c.itemID, v) end end)
+        y = y + 32
+    end
+    for _, id in ipairs(hidden) do
+        para(("|cffffffff%s:|r you chose to buy these ready-made."):format(itemName(id)))
+        choiceRow(4, 190, { { false, "Craft them (cheapest)" }, { true, "Buy them (fastest)" } }, true,
+            function(v) if not v then ns.setBuyReady(id, false) end end)
+        y = y + 32
+    end
+end
+
 local function renderPlan(state)
     local prof, res, info = state.prof, state.result, state.info
     local kind = gatherKind(prof)
@@ -1216,7 +1307,8 @@ local function renderPlan(state)
                 ("%d crafts%s"):format(math.ceil(st.expectedCrafts - 1e-9),
                     st.learnCost > 0 and (("  -  %s %s%s"):format(st.recipe.toolsMissing and (st.recipe.learned and "tool" or "learn + tool")
                         or "learn for", money(st.learnCost), estLearn)) or ""),
-                money(st.cost - (st.learnCost or 0)) .. " |cff888888net|r",
+                st.pay < st.sellBack and "|cff4dcc4dearns|r " .. money(st.sellBack - st.pay)
+                    or money(st.pay - st.sellBack) .. " |cff888888net|r",
                 { zebra = i % 2 == 0, highlight = open, onClick = function()
                     state.selected = (state.selected ~= key) and key or nil
                     UI.show(state)
@@ -1224,6 +1316,8 @@ local function renderPlan(state)
             if open then renderStepDetail(st) end
         end
     end
+
+    craftOrBuyRows(state)
 
     if state.partialStop and kind then
         y = y + 4
@@ -1312,7 +1406,8 @@ local function currentBatch(state, st, crafts, bagCount)
     local sized
     rec, sized = ns.Optimizer.nextBatch(rec, { plan = plan, crafts = crafts, fresh = lo, missing = missing })
     c.batch[r.id] = rec
-    if sized then
+    if sized or rec.relist then
+        rec.relist = nil
         rec.mats, rec.inter = {}, {}
         for i, m in ipairs(st.materials) do rec.mats[i] = { itemID = m.itemID, source = m.source, unitCost = m.unitCost } end
         for i, it in ipairs(st.intermediates) do rec.inter[i] = it.recipe.id end
@@ -1519,7 +1614,12 @@ local function renderDo(state)
     end
     y = cardTop + cardH + 6
     if batchCrafts and r.productID then
-        para(("|cff888888Then vendor the %s: each batch returns about %s.|r"):format(itemName(r.productID),
+        local material -- bolts, leather...: other recipes use it
+        for _, o in ipairs(state.recipes or {}) do
+            for _, rg in ipairs(o.reagents or {}) do material = material or rg[1] == r.productID end
+        end
+        para((material and "|cff888888Keep the %s for later recipes, or sell them (a vendor pays about %s).|r"
+            or "|cff888888Then vendor the %s: each batch returns about %s.|r"):format(itemName(r.productID),
             money(st.sellBack * scale)))
     end
     if not ProfPathDB.options.track then para("|cff888888Live tracking is off (/pp track on).|r") end
@@ -1550,7 +1650,7 @@ local function renderDo(state)
             end
             if #ls.materials > 2 then bits[#bits + 1] = "..." end
             bits[#bits + 1] = ("~%d crafts"):format(math.ceil(ls.expectedCrafts - 1e-9))
-            local cost = ls.cash + (ls.learnCost or 0)
+            local cost = ls.pay + (ls.learnCost or 0)
             local inBatches = b and b.mode == "batch" and cost > b.gold
             line(itemIcon(lr.productID), ("|cffaaaaaaAt skill %d:  %s|r"):format(ls.fromSkill, lr.name or "?"),
                 table.concat(bits, "  -  "),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Added**
+- **Craft or buy?** When a plan has you craft a material for a minute or more (such as 100 bolts of cloth), the Plan tab shows what that saves, how much of your gold that is and how long it takes. Pick "Craft them (cheapest)" or "Buy them (fastest)"; Do it follows your choice.
+
 **Fixed**
 - **Expert and Artisan First Aid and Cooking.** Their trainers only teach up to 150, but ProfPath sent you to them anyway. Expert now points to its book ("Expert First Aid - Under Wraps" or the "Expert Cookbook") and the closest vendor that sells it. Artisan First Aid points to the quest "Triage" and its doctor, and Artisan Cooking to Dirge Quikcleave in Gadgetzan.
 - **The Expert books need no character level**, so the plan no longer stops at 150 below level 20.
@@ -11,6 +14,8 @@
 - **No more flashing "Calculating".** Updates while you craft, buy or sell now happen in the background. The message only appears when you change something yourself and it takes a moment. Clicking Do it during an update no longer replaces your locked plan.
 - **Batches stay put.** Gaining a skill point no longer starts a new batch with more to buy. Once you start buying, the batch and its shopping list stay the same and count down as you craft. Batches are numbered ("Batch 2 of ~5").
 - **Live auction prices.** Anything you search for at the auction house updates ProfPath's prices, and after a full scan it looks up your plan's materials live. The full scan's prices could be off enough to pick buying bolts over crafting them.
+- **Uses up your own materials first.** With 51 Wool Cloth in your bags, the plan could still have you craft dozens of Linen Bags for a single point. It now also tries starting with what you can craft from your bags, and does that when it's cheaper.
+- **Scroll bar matches the page.** The handle's length shows how much of the page you see, and the bar disappears when everything fits.
 - **Clearer shopping list on Do it.** Materials now read "have 60 of 78, buy 18 more", and a batch shows what is left to buy instead of the cost of all its materials.
 
 ## v0.2.3: Find the vendor *(2026-11-30)*

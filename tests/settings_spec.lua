@@ -33,7 +33,7 @@ UIParent, UISpecialFrames = {}, {}
 tinsert = table.insert
 ProfPathDB = { options = { range = 30, budget = "batch", prune = true, track = true, resaleFactor = 0, ownedFree = false }, minimap = { angle = 225 } }
 local chats = {}
-local ns = { chat = function(m) chats[#chats + 1] = m end }
+local ns = { makeScroll = function(p) return CreateFrame("ScrollFrame", nil, p) end, chat = function(m) chats[#chats + 1] = m end }
 local replans = 0
 ns.requestRecalc = function() replans = replans + 1 end
 ns.parseMoney = function(t)

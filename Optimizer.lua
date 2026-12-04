@@ -21,6 +21,7 @@
 --   ownedFree (false)           shortcut: treat everything owned as free.
 --   onlyLevel[recipeID]         if set, only these recipes may give skill points.
 --   lockAt(skill) -> recipeID   if set, at each skill only that recipe may give points (a locked plan).
+--   buyReady[itemID]            buy this material ready-made even if crafting it is cheaper (faster).
 
 local _, ns = ...
 ns = type(ns) == "table" and ns or {}
@@ -66,7 +67,8 @@ local function makeUnitCost(ctx, producers, missing)
             local g = ctx.gather(itemID)
             if g then best, src = g, "gather" end
         end
-        for _, r in ipairs(producers[itemID] or {}) do
+        local ready = ctx.buyReady and ctx.buyReady[itemID] and (src == "ah" or src == "vendor")
+        for _, r in ipairs(not ready and producers[itemID] or {}) do
             local c = ctx.effort or 0 -- optional cost per craft: prefer buying over lots of crafting
             for _, rg in ipairs(r.reagents) do
                 c = c + unitCost(rg[1]) * rg[2]
@@ -207,6 +209,8 @@ local function solve(ctx, unitCost)
 
             local p = O.chance(r, s)
             if ctx.lockAt and ctx.lockAt(s) ~= r.id then p = 0 end -- locked plan: this skill's recipe only
+            local must = ctx.startWith and ctx.startWith(s) -- trying "use what's in the bags first"
+            if must and must ~= r.id then p = 0 end
             if p > 0 and net[i] < INF and g[i] < INF then
                 local pts = p * (r.skillUps or 1)
                 for _, sc in ipairs(side[i]) do pts = pts + sc[2] * O.chance(sc[1], s) * (sc[1].skillUps or 1) end
@@ -287,7 +291,7 @@ end
 -- Changes need and crafted in place. Returns { [recipe] = { [itemID] = true } }: recipes crafted only
 -- partly (the rest of the product is bought), with the stock materials that limit them. The Do it
 -- tab crafts those as far as the bags hold the stock materials.
-local function convertFree(need, crafted, producers, free, unitCost)
+local function convertFree(need, crafted, producers, free, unitCost, buyReady)
     local partial = {}
     if not next(free) then return partial end
     local left = {} -- free units not already used by the plan
@@ -296,7 +300,7 @@ local function convertFree(need, crafted, producers, free, unitCost)
     for id in pairs(need) do ids[#ids + 1] = id end
     table.sort(ids) -- same result every session
     for _, itemID in ipairs(ids) do
-        for _, r in ipairs(producers[itemID] or {}) do
+        for _, r in ipairs(not (buyReady and buyReady[itemID]) and producers[itemID] or {}) do
             local qty = need[itemID] or 0
             if qty <= 0 then break end
             -- a crafted item on the list is only what you already own of it: nothing to convert
@@ -458,7 +462,7 @@ local function optimizeWith(ctx, zeroFree)
         end
     end
     need, crafted = shoppingList(steps, unitCost, inBags)
-    local partial = ctx.noConvert and {} or convertFree(need, crafted, producers, stockFree, unitCost)
+    local partial = ctx.noConvert and {} or convertFree(need, crafted, producers, stockFree, unitCost, ctx.buyReady)
 
     -- Shopping list with what it really costs to buy the quantity (walking the AH order book).
     local shopping, cash = {}, 0
@@ -518,6 +522,29 @@ local function optimizeWith(ctx, zeroFree)
         table.sort(st.intermediates, function(a, b) return (a.recipe.name or "") < (b.recipe.name or "") end)
     end
 
+    -- st.pay: this step's share of the gold really spent. What you own goes to the first steps that need
+    -- it; the steps together add up to `cash`.
+    local want, sum, left = {}, {}, {} -- want[itemID][step] = units to buy
+    for _, sh in ipairs(shopping) do left[sh.itemID] = sh.owned end
+    for i, st in ipairs(steps) do
+        st.pay = 0
+        for _, m in ipairs(st.materials) do
+            local id = m.itemID
+            local take = math.min(left[id] or 0, m.qty)
+            left[id] = (left[id] or 0) - take
+            want[id] = want[id] or {}
+            want[id][i] = m.qty - take
+            sum[id] = (sum[id] or 0) + m.qty - take
+        end
+    end
+    for _, sh in ipairs(shopping) do
+        if (sum[sh.itemID] or 0) > 0 then
+            for i, n in pairs(want[sh.itemID]) do steps[i].pay = steps[i].pay + sh.lineCost * n / sum[sh.itemID] end
+        else
+            steps[#steps].pay = steps[#steps].pay + sh.lineCost
+        end
+    end
+
     local missingList = {}
     for itemID in pairs(missing) do missingList[#missingList + 1] = itemID end
     table.sort(missingList)
@@ -532,7 +559,15 @@ end
 -- covers what a route needs) and once pricing it as limited (so a few owned units can't make a
 -- whole route look free), and keeps the plan that really costs less: gold spent, net of free
 -- units, plus recipes, minus what vendoring returns.
-function O.optimize(ctx)
+local function realCost(r) -- gathered materials cost no gold but are not free: count their gather value
+    local g = 0
+    for _, sh in ipairs(r.shopping or {}) do
+        if sh.source == "gather" then g = g + (sh.unitCost or 0) * (sh.buy or 0) end
+    end
+    return (r.cash or 0) + (r.learnTotal or 0) - (r.sellBack or 0) + g
+end
+
+local function cheapest(ctx)
     local free = ctx.free or (ctx.ownedFree == true and ctx.owned) or {}
     local a = optimizeWith(ctx, true)
     if not next(free) or not a.ok then
@@ -567,17 +602,122 @@ function O.optimize(ctx)
     end
     if not a.ok then return b end
     if not b.ok then return a end
-    -- gathered materials cost no gold but are not free: count them at their gather value
-    local function real(r)
-        local g = 0
-        for _, sh in ipairs(r.shopping or {}) do
-            if sh.source == "gather" then g = g + (sh.unitCost or 0) * (sh.buy or 0) end
-        end
-        return (r.cash or 0) + (r.learnTotal or 0) - (r.sellBack or 0) + g
-    end
-    local best = real(b) < real(a) and b or a
-    if c and c.ok and real(c) < real(best) then best = c end
+    local best = realCost(b) < realCost(a) and b or a
+    if c and c.ok and realCost(c) < realCost(best) then best = c end
     return best
+end
+
+-- How far a recipe gets you from `skill` with the materials in `stock` alone (vendor materials such as
+-- thread may be bought). Returns the skill reached and the number of crafts the stock allows.
+function O.stockReach(r, skill, target, stock, vendorBuy)
+    local crafts = math.huge
+    for _, rg in ipairs(r.reagents or {}) do
+        if (stock[rg[1]] or 0) > 0 or not (vendorBuy and vendorBuy(rg[1])) then
+            crafts = math.min(crafts, math.floor((stock[rg[1]] or 0) / rg[2]))
+        end
+    end
+    if crafts == math.huge then return skill, 0 end -- nothing from the stock in it
+    local left, s = crafts, skill
+    while s < target do
+        local pts = O.chance(r, s) * (r.skillUps or 1)
+        if pts <= 0 or left < 1 / pts - 1e-9 then break end
+        left, s = left - 1 / pts, s + 1
+    end
+    return s, crafts
+end
+
+-- The cheapest plan. One price per material can't say "these 51 wool are free, the next isn't", so a
+-- recipe you own all materials for can lose to one that buys them. So also try starting with the recipe
+-- your stock takes furthest (then the next, up to 3), and keep that if it really costs less.
+function O.optimize(ctx)
+    local best = cheapest(ctx)
+    local free = ctx.free or (ctx.ownedFree == true and ctx.owned) or {}
+    if ctx.lockAt or not next(free) then return best end
+    local left, owned = {}, ctx.owned or {}
+    for id, n in pairs(free) do left[id] = math.min(n, owned[id] or 0) end
+    local from, runs = ctx.skill, {}
+    for _ = 1, 3 do
+        local pick, reach
+        for _, r in ipairs(ctx.recipes) do
+            if r.learned and not r.noLevel and O.oneTimeCost(r) == 0 and (r.minSkill or 0) <= from
+                and (not ctx.onlyLevel or ctx.onlyLevel[r.id]) then
+                local to = O.stockReach(r, from, ctx.target or ctx.maxSkill, left, ctx.vendorBuy)
+                if to > from and (not pick or to > reach or to == reach and r.id < pick.id) then pick, reach = r, to end
+            end
+        end
+        if not pick then break end
+        runs[#runs + 1] = { from, reach, pick.id }
+        local used = 0
+        for s = from, reach - 1 do used = used + 1 / (O.chance(pick, s) * (pick.skillUps or 1)) end
+        for _, rg in ipairs(pick.reagents) do
+            if left[rg[1]] then left[rg[1]] = math.max(0, left[rg[1]] - math.ceil(used * rg[2] - 1e-9)) end
+        end
+        from = reach
+
+        ctx.startWith = function(s)
+            for _, run in ipairs(runs) do if s >= run[1] and s < run[2] then return run[3] end end
+        end
+        local try = cheapest(ctx)
+        ctx.startWith = nil
+        if try.ok and (not best.ok or realCost(try) < realCost(best) - 1) then
+            best = try
+            for _, st in ipairs(try.steps) do -- for a locked plan: these stop when the stock is used up
+                for _, run in ipairs(runs) do
+                    if st.recipe.id == run[3] and st.fromSkill >= run[1] and st.toSkill <= run[2] then st.useStock = true end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- ---------- craft a material yourself, or buy it ready-made? (Plan tab) ----------
+-- For each material a plan crafts (or buys because the player chose to): what crafting saves and how
+-- long it takes. Only worthwhile choices: at least minSecs of crafting and a real saving.
+-- res: the plan; ctx: its context (recipes, price, vendorBuy, owned, buyReady). Reagents already owned
+-- cost nothing extra. Returns { { itemID, recipe, units, saves, secs, buying }, ... }, longest first.
+function O.craftOrBuy(res, ctx, minSecs)
+    local function buyCost(id, n)
+        if n <= 0 then return 0 end
+        local ah, vb = ctx.price and ctx.price(id, n), ctx.vendorBuy and ctx.vendorBuy(id)
+        vb = vb and vb * n
+        return ah and vb and math.min(ah, vb) or ah or vb
+    end
+    local out = {}
+    local function add(r, crafts, buying)
+        if crafts <= 0 then return end
+        local units = crafts * (r.productQty or 1)
+        local buy, craft = buyCost(r.productID, units), 0
+        for _, rg in ipairs(r.reagents) do
+            local c = buyCost(rg[1], rg[2] * crafts - (ctx.owned and ctx.owned[rg[1]] or 0))
+            craft = craft and c and craft + c
+        end
+        local secs = crafts * (r.castTime or 0) / 1000
+        if buy and craft and buy - craft >= 1 and secs >= (minSecs or 60) then
+            out[#out + 1] = { itemID = r.productID, recipe = r, units = units, saves = buy - craft, secs = secs, buying = buying }
+        end
+    end
+    for _, it in ipairs(res.intermediates or {}) do
+        if not it.fromStock then
+            -- the plan only subtracts the stock it started with: leave out what was crafted since
+            local id = it.recipe.productID
+            local have = ctx.owned and ctx.owned[id] or 0
+            local made = have - math.min(ctx.free and ctx.free[id] or 0, have)
+            add(it.recipe, it.crafts - math.floor(made / (it.recipe.productQty or 1)), false)
+        end
+    end
+    for _, sh in ipairs(res.shopping or {}) do
+        if ctx.buyReady and ctx.buyReady[sh.itemID] and sh.buy > 0 then
+            for _, r in ipairs(ctx.recipes) do
+                if r.learned and r.productID == sh.itemID then
+                    add(r, math.ceil(sh.buy / (r.productQty or 1)), true)
+                    break
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b) if a.secs ~= b.secs then return a.secs > b.secs end return a.itemID < b.itemID end)
+    return out
 end
 
 -- ---------- what is still missing for N crafts, given what is in the bags ----------

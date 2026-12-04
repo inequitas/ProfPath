@@ -208,7 +208,7 @@ local function recalcNow()
             skill = prof.rank or 1, target = t or target, recipes = recipes,
             price = ns.Prices.ahTotal, vendorBuy = ns.Prices.vendorBuy, vendorSell = ns.Prices.vendorSell,
             owned = have, free = free, resaleFactor = opt.resaleFactor, effort = opt.effort or 0,
-            noConvert = opt.useStock == false,
+            noConvert = opt.useStock == false, buyReady = c.buyReady and c.buyReady[prof.name],
             onlyLevel = only, lockAt = lockAt,
         }
     end
@@ -226,8 +226,24 @@ local function recalcNow()
         state.target = target
         local lockAt
         if commit.steps then
+            local byID = {}
+            for _, r in ipairs(recipes) do byID[r.id] = r end
             lockAt = function(s)
-                for _, ls in ipairs(commit.steps) do if s >= ls[1] and s < ls[2] then return ls[3] end end
+                for i, ls in ipairs(commit.steps) do
+                    if s >= ls[1] and s < ls[2] then
+                        -- a step that uses up your own materials ends when they run out
+                        while ls[4] and commit.steps[i + 1] do
+                            local r, nxt = byID[ls[3]], byID[commit.steps[i + 1][3]]
+                            local reach, crafts = 0, 0
+                            if r then reach, crafts = ns.Optimizer.stockReach(r, prof.rank or 1, target, free, ns.Prices.vendorBuy) end
+                            if crafts > 0 then reach = math.max(reach, (prof.rank or 1) + 1) end
+                            if s < reach or not nxt or ns.Optimizer.chance(nxt, s) <= 0 then break end
+                            i = i + 1
+                            ls = commit.steps[i]
+                        end
+                        return ls[3]
+                    end
+                end
             end
         end
         local locked = ns.Optimizer.optimize(ctx(target, commit.ids, lockAt))
@@ -319,7 +335,7 @@ function ns.commitPlan(useResult)
     local ids, steps = {}, {}
     for _, s in ipairs(res.steps) do
         ids[s.recipe.id] = true
-        steps[#steps + 1] = { s.fromSkill, s.toSkill, s.recipe.id } -- skill range -> recipe
+        steps[#steps + 1] = { s.fromSkill, s.toSkill, s.recipe.id, s.useStock } -- skill range -> recipe
     end
     local opt = ProfPathDB.options
     c.commit[prof.name] = { ids = ids, steps = steps, target = res.steps[#res.steps].toSkill, t = time(),
@@ -339,6 +355,18 @@ function ns.uncommitPlan()
     if not prof then return end
     local c = ns.Recipes.char()
     if c.commit then c.commit[prof.name] = nil end
+    if c.buyReady then c.buyReady[prof.name] = nil end -- prices may have changed: choose again
+    ns.recalc()
+end
+
+-- Plan tab: buy this crafted material ready-made (faster), or craft it (cheaper).
+function ns.setBuyReady(itemID, on)
+    local c, prof = ns.Recipes.char(), ns.state.prof
+    if not prof then return end
+    c.buyReady = c.buyReady or {}
+    c.buyReady[prof.name] = c.buyReady[prof.name] or {}
+    c.buyReady[prof.name][itemID] = on or nil
+    for _, rec in pairs(c.batch or {}) do if type(rec) == "table" then rec.relist = true end end -- a started batch follows
     ns.recalc()
 end
 

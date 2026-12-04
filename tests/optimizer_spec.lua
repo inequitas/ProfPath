@@ -596,6 +596,55 @@ test("owning some bolts doesn't make buying the rest look cheap", function()
     local short, used, left = O.remaining(st.recipe, 26, st.intermediates, function(id) return own[id] or 0 end)
     eq(used[2996], 60); eq(left[bolt], 18, "bolts to craft"); eq(short[2589], 36, "cloth to buy"); eq(short[2996], nil)
 end)
+test("craft or buy: saving and time, and buying ready-made on request", function()
+    local bolt = R{ id = 2, yellow = 0, gray = 1, productID = 200, castTime = 3000, reagents = { { 100, 2 } } }
+    local shirt = R{ id = 1, yellow = 90, gray = 99, reagents = { { 200, 5 } } }
+    local prices = { [100] = 20, [200] = 54 }
+    local function plan(extra)
+        extra.onlyLevel = { [1] = true }
+        local ctx = ctxWith(prices, { bolt, shirt }, extra)
+        local res = O.optimize(ctx)
+        return O.craftOrBuy(res, ctx, 60), res
+    end
+    local list, res = plan({})
+    local n = res.intermediates[1].crafts
+    eq(#list, 1); eq(list[1].units, n); near(list[1].saves, n * 14); near(list[1].secs, n * 3); eq(list[1].buying, false)
+    -- 10 bolts crafted since the plan was locked (owned, but not starting stock)
+    list = plan({ owned = { [200] = 10 }, free = {} })
+    eq(list[1].units, n - 10, "already crafted bolts are left out")
+    list, res = plan({ buyReady = { [200] = true } })
+    eq(#res.intermediates, 0, "nothing crafted"); eq(res.shopping[1].itemID, 200); eq(res.shopping[1].buy, n)
+    eq(list[1].buying, true); near(list[1].saves, n * 14, "same saving shown after choosing to buy")
+    bolt.castTime = 500
+    eq(#plan({}), 0, "quick crafts don't ask")
+    bolt.castTime = 3000; prices[200] = 30
+    eq(#plan({}), 0, "buying is cheaper anyway: nothing to choose")
+end)
+test("free materials in the bags are used before a zero-cost grind", function()
+    -- bag: sells for more than it costs, but 5% chance. wool: orange, 9 crafts in the bags, then dear.
+    local bag = R{ id = 1, yellow = 1, gray = 21, productID = 300, reagents = { { 100, 1 } } }
+    local wool = R{ id = 2, yellow = 50, gray = 60, productID = 301, reagents = { { 101, 3 } } }
+    local own = { [101] = 12 }
+    local function ctx(o)
+        return ctxWith({ [100] = 10, [101] = 105 }, { bag, wool }, { skill = 16, target = 20, owned = o, free = o,
+            vendorSell = function(id) return id == 300 and 11 or id == 301 and 100 or 0 end })
+    end
+    local res = O.optimize(ctx(own))
+    eq(#res.steps, 1); eq(res.steps[1].recipe.id, 2); eq(res.steps[1].toSkill, 20); eq(res.cash, 0)
+    eq(O.optimize(ctx({})).steps[1].recipe.id, 1, "nothing owned: the bags")
+    eq((O.stockReach(wool, 16, 20, { [101] = 7 })), 18, "7 wool: 2 crafts")
+    eq((O.stockReach(wool, 16, 20, {})), 16)
+end)
+test("step costs add up to the gold spent, owned materials are free", function()
+    local a = R{ id = 1, yellow = 5, gray = 6, reagents = { { 100, 2 } } }
+    local b = R{ id = 2, minSkill = 5, yellow = 90, gray = 99, reagents = { { 100, 3 }, { 101, 1 } } }
+    local own = { [100] = 12 }
+    local res = O.optimize(ctxWith({ [100] = 10, [101] = 7 }, { a, b }, { owned = own, free = own }))
+    local sum = 0
+    for _, st in ipairs(res.steps) do sum = sum + st.pay end
+    near(sum, res.cash); near(res.steps[1].pay, 0, "first step comes from the bags")
+    assert(#res.steps == 2 and res.steps[2].pay > 0)
+end)
 test("crafting materials gives skill points too", function()
     -- each shirt takes 2 bolts; shirt and bolts always give a point: 3 points per shirt
     local bolt = R{ id = 1, yellow = 50, gray = 60, productID = 200, reagents = { { 100, 1 } }, noLevel = false }
