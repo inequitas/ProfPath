@@ -226,15 +226,83 @@ local function log(event, itemID, extra)
     while #L > 80 do table.remove(L, 1) end
 end
 
+-- ---------- live prices from the player's own auction house use ----------
+-- The full scan's list can differ from the live auction house, so whatever the player looks up there
+-- corrects the saved price.
+local function replanIfChanged(itemID, before)
+    local e = db().prices[itemID]
+    if not P.scanning and e and e.unit ~= before and ns.requestRecalc then ns.requestRecalc() end
+end
+
+-- An item page the player opened: the complete list of offers.
+local function saveLive(itemID, book)
+    if #book == 0 or not (P.sent[itemID] or ns.Data.items and ns.Data.items[itemID]) then return end
+    local before = db().prices[itemID] and db().prices[itemID].unit
+    save(itemID, book)
+    replanIfChanged(itemID, before)
+end
+
+-- A search result row: only the lowest price is known. Dearer than saved: the cheaper offers are gone.
+-- Cheaper: the saved offers move down with it, unless it's so low that it's probably one odd auction.
+local function saveLowest(itemID, low, quantity)
+    local e = db().prices[itemID]
+    local old = e and e.unit
+    local book = {}
+    if old and e.book and #e.book > 0 then
+        if low >= old then
+            for _, lot in ipairs(e.book) do if lot[1] >= low then book[#book + 1] = lot end end
+        elseif low >= 0.7 * old then
+            for i, lot in ipairs(e.book) do book[i] = { lot[1] * low / old, lot[2] } end
+        else return end
+    end
+    if not book[1] or book[1][1] > low then table.insert(book, 1, { low, #book == 0 and math.max(quantity or 1, 1) or 1 }) end
+    save(itemID, book)
+    replanIfChanged(itemID, old)
+end
+
+local function onBrowse(rows)
+    if not AH or P.scanning or not db() then return end
+    rows = type(rows) == "table" and rows or AH.GetBrowseResults and AH.GetBrowseResults() or {}
+    local low, quantity = {}, {}
+    for _, r in ipairs(rows) do
+        local id = r.itemKey and r.itemKey.itemID
+        if id and r.minPrice and r.minPrice > 0 and ns.Data.items and ns.Data.items[id] then
+            low[id] = math.min(low[id] or r.minPrice, r.minPrice)
+            quantity[id] = (quantity[id] or 0) + (r.totalQuantity or 0)
+        end
+    end
+    for id, price in pairs(low) do saveLowest(id, price, quantity[id]) end
+end
+-- Buying a batch's material at the auction house starts that batch. Purchases can arrive by mail, so
+-- the gold is gone before the bags show anything: without this the batch would shrink.
+function P.onPurchase(itemID)
+    local batch = db() and db().chars and ns.Recipes.char().batch
+    for _, rec in pairs(batch or {}) do
+        for _, m in ipairs(type(rec) == "table" and rec.mats or {}) do
+            if m.itemID == itemID then rec.bought = true end
+        end
+    end
+end
+if hooksecurefunc and AH and AH.ConfirmCommoditiesPurchase then
+    hooksecurefunc(AH, "ConfirmCommoditiesPurchase", function(itemID) P.onPurchase(itemID) end)
+end
+
+local browseFrame = CreateFrame("Frame")
+for _, e in ipairs({ "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" }) do
+    pcall(browseFrame.RegisterEvent, browseFrame, e)
+end
+browseFrame:SetScript("OnEvent", function(_, _, added) onBrowse(added) end)
+
 -- Results are accepted for any item sent in this scan, so a late reply still counts.
 local function onCommodity(itemID)
-    if not itemID or not P.sent[itemID] then return end
+    if not itemID or not AH then return end
     local book = {}
     for i = 1, AH.GetNumCommoditySearchResults(itemID) or 0 do
         local r = AH.GetCommoditySearchResultInfo(itemID, i)
         if r then book[#book + 1] = { r.unitPrice, r.quantity } end
         if not db().scanSample then db().scanSample = { kind = "commodity", raw = r } end
     end
+    if not P.sent[itemID] or (not P.scanning and P.got[itemID]) then return saveLive(itemID, book) end
     if P.got[itemID] then return refresh(itemID, book) end -- fuller second reply
     P.got[itemID] = true
     answered()
@@ -330,7 +398,8 @@ function tick()
     sendNext()
 end
 
-function P.scan(itemIDs, needed)
+-- force: also search items priced less than an hour ago.
+function P.scan(itemIDs, needed, force)
     if not (AH and AH.SendSearchQuery and AH.MakeItemKey) then
         ns.chat("This client has no C_AuctionHouse search API; use Auctionator or TSM for prices.")
         return
@@ -345,7 +414,7 @@ function P.scan(itemIDs, needed)
     for _, id in ipairs(itemIDs) do
         local e = db().prices[id]
         local recent = e and now - e.t < 3600
-        if not P.vendorBuy(id) and not recent then queue[#queue + 1] = id end
+        if not P.vendorBuy(id) and (force or not recent) then queue[#queue + 1] = id end
     end
     ns.chat(("Scanning %d items. Keep the auction house open."):format(#queue))
     P.progress = { done = 0, total = #queue, found = 0, timeouts = 0, skipped = 0, current = nil, waiting = false,
@@ -379,14 +448,15 @@ function P.snapshotReadyIn()
     return math.max(0, last + SNAPSHOT_COOLDOWN - time())
 end
 
-local function endSnapshot(msg)
+local function endSnapshot(msg, complete)
     snapFrame:SetScript("OnUpdate", nil)
     snapFrame:UnregisterEvent("REPLICATE_ITEM_LIST_UPDATE")
     P.snapshotting, P.scanning = false, false
     P.progress.label = nil
     ns.chat(msg)
     report()
-    if ns.recalc then ns.recalc() end
+    -- then look up the new plan's own materials live
+    if ns.recalc then ns.recalc(function() if complete and ns.checkPlanPrices then ns.checkPlanPrices() end end) end
 end
 
 function P.stopSnapshot()
@@ -420,7 +490,7 @@ local function readSnapshot()
             local c = 0
             for id, b in pairs(books) do save(id, b); c = c + 1 end
             P.progress.found = c
-            endSnapshot(("Full scan done: %d auctions read, prices for %d crafting items."):format(n, c))
+            endSnapshot(("Full scan done: %d auctions read, prices for %d crafting items."):format(n, c), true)
         end
     end)
 end

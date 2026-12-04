@@ -6,7 +6,11 @@
 - **Expert and Artisan First Aid and Cooking.** Their trainers only teach up to 150, but ProfPath sent you to them anyway. Expert now points to its book ("Expert First Aid - Under Wraps" or the "Expert Cookbook") and the closest vendor that sells it. Artisan First Aid points to the quest "Triage" and its doctor, and Artisan Cooking to Dirge Quikcleave in Gadgetzan.
 - **The Expert books need no character level**, so the plan no longer stops at 150 below level 20.
 - **Clearer Rank line on Prepare.** It now says what stops the plan: a spending limit that doesn't cover the next rank, or the character level a later rank needs. Once you have visited a trainer, Prepare no longer suggests one.
+- **Skill points from crafting materials count.** Bolts, cured hides and other materials you craft yourself can give skill points too. The plan now includes them, so it needs fewer crafts and can pick a cheaper recipe. Do it shows the chance per craft.
 - **Crafts bolts when that's cheaper, also when you already own some.** Owning part of a craftable material (such as 60 Bolts of Linen Cloth) made ProfPath buy the rest ready-made, even when crafting them cost less. It now uses the ones you have and crafts the rest.
+- **No more flashing "Calculating".** Updates while you craft, buy or sell now happen in the background. The message only appears when you change something yourself and it takes a moment. Clicking Do it during an update no longer replaces your locked plan.
+- **Batches stay put.** Gaining a skill point no longer starts a new batch with more to buy. Once you start buying, the batch and its shopping list stay the same and count down as you craft. Batches are numbered ("Batch 2 of ~5").
+- **Live auction prices.** Anything you search for at the auction house updates ProfPath's prices, and after a full scan it looks up your plan's materials live. The full scan's prices could be off enough to pick buying bolts over crafting them.
 - **Clearer shopping list on Do it.** Materials now read "have 60 of 78, buy 18 more", and a batch shows what is left to buy instead of the cost of all its materials.
 
 ## v0.2.3: Find the vendor *(2026-11-30)*

@@ -205,6 +205,33 @@ do
         SlashCmdList.PROFPATH("budget " .. math.max(1, math.floor(s1.cash / 3)) .. "c")
         assert(st.result.ok, "batch plan ok")
         ns.UI.setTab(3)
+        -- buy a batch, craft one, gain a point: still the same batch, nothing more to buy
+        local now = st.result.steps[1]
+        local rec = ns.Recipes.char().batch[now.recipe.id]
+        assert(rec and rec.no == 1 and rec.left == rec.n and rec.n >= 2, "first batch set")
+        local size, bags, rank = rec.n, simBags, rawget(_G, "simRank")
+        simBags = {}
+        for k, v in pairs(bags) do simBags[k] = v end
+        ns.Prices.onPurchase(-1)
+        assert(not rec.bought, "buying something else doesn't start the batch")
+        ns.Prices.onPurchase(rec.mats[1].itemID)
+        assert(rec.bought, "buying its material at the auction house does")
+        rec.bought = nil
+        local short = ns.Optimizer.remaining(now.recipe, size, now.intermediates, GetItemCount)
+        for id, q in pairs(short) do simBags[id] = (simBags[id] or 0) + math.ceil(q) end
+        ns.recalc()
+        rec = ns.Recipes.char().batch[now.recipe.id]
+        assert(rec.bought and rec.n == size and rec.left == size, "bought: batch fixed at " .. size .. ", got " .. rec.n)
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", now.recipe.id)
+        allowed.simRank = true
+        simRank = 2; ns.recalc()
+        local same = ns.Recipes.char().batch[now.recipe.id]
+        assert(same == rec and rec.no == 1 and rec.n == size and rec.left == size - 1, "skill-up keeps the batch, one craft less")
+        rec.left = 0; ns.recalc()
+        same = ns.Recipes.char().batch[now.recipe.id]
+        assert(same.no == 2, "used up: next batch")
+        simRank, simBags = rank, bags
+        ns.recalc()
         unlock()
     end
     SlashCmdList.PROFPATH("budget upfront")
@@ -679,7 +706,33 @@ assert(_G.replicateAsked and ns.Prices.snapshotting, "snapshot requested")
 runUpdates()                                          -- waiting: just updates the bar
 fire("REPLICATE_ITEM_LIST_UPDATE")
 runUpdates()                                          -- reads all 4 rows in one chunk
-assert(not ns.Prices.snapshotting and not ns.Prices.scanning, "snapshot finished")
+assert(not ns.Prices.snapshotting, "snapshot finished")
+assert(ns.Prices.scanning, "then the plan's own materials are looked up live")
+results[2589] = { { unitPrice = 17, quantity = 500 } }
+local lookedUp = {}
+for _ = 1, 300 do
+    if not ns.Prices.scanning then break end
+    lookedUp[_G.lastQuery] = true
+    fire("COMMODITY_SEARCH_RESULTS_UPDATED", _G.lastQuery)
+end
+assert(not ns.Prices.scanning and lookedUp[2589] and ProfPathDB.prices[2589].unit == 17, "live cloth price stored")
+
+-- the player's own searches correct saved prices
+for _, id in ipairs({ 2589, 2996 }) do ns.Data.items[id] = ns.Data.items[id] or { 0, 0 } end
+ProfPathDB.prices[2589] = { unit = 26, t = 1, book = { { 26, 100 }, { 30, 100 } } }
+ProfPathDB.prices[2996] = { unit = 49, t = 1, book = { { 49, 21 }, { 50, 60 }, { 55, 500 } } }
+C_AuctionHouse.GetBrowseResults = function() return {
+    { itemKey = { itemID = 2589 }, minPrice = 20, totalQuantity = 37006 },
+    { itemKey = { itemID = 2996 }, minPrice = 54, totalQuantity = 4826 } } end
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+assert(ProfPathDB.prices[2589].unit == 20 and ProfPathDB.prices[2589].book[2][1] < 24, "cloth follows the search")
+assert(ProfPathDB.prices[2996].unit == 54 and ns.Prices.ahTotal(2996, 60) > 54 * 60, "sold bolts are gone")
+C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 2589 }, minPrice = 1, totalQuantity = 9 } } end
+fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+assert(ProfPathDB.prices[2589].unit == 20, "one absurdly cheap auction is ignored")
+results[2996] = { { unitPrice = 60, quantity = 900 } }
+fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2996)
+assert(ProfPathDB.prices[2996].unit == 60, "opening an item page stores its offers")
 assert(ProfPathDB.prices[2320].unit == 8 and #ProfPathDB.prices[2320].book == 2, "thread priced per unit")
 assert(ProfPathDB.prices[2320].book[2][1] == 10, "stack buyout divided by count")
 assert(ProfPathDB.prices[777777] == nil, "non-crafting items not stored")
@@ -697,4 +750,40 @@ p = ns.Prices.progress
 assert(not ns.Prices.scanning and p.timeouts == 1, "gave up cleanly")
 assert(ProfPathDB.prices[3200] == nil, "not recorded as 'nothing listed'")
 _G.throttled = false
+
+-- background updates are silent; the "Calculating" overlay is only for what the player does
+do
+    ns.selectProfessionByName("Tailoring")
+    if not ns.UI.isShown() then ns.UI.toggle() end
+    SlashCmdList.PROFPATH("target max")
+    ns.UI.setTab(3)
+    local ch = ns.Recipes.char()
+    local locked = ch.commit.Tailoring
+    assert(locked and ns.state.committed, "plan locked")
+    allowed.debugprofilestop = true
+    local ms = 0
+    debugprofilestop = function() ms = ms + 20; return ms end -- one slice per frame
+    local function finish()
+        for _ = 1, 500 do if not ns.recalcBusy then return end runUpdates() end
+        error("recalculation never finished")
+    end
+    fire("BAG_UPDATE_DELAYED")
+    assert(ns.recalcBusy, "re-planning in slices")
+    assert(not ns.UI.busyFor, "no overlay for a bag update")
+    while ns.recalcBusy and ns.state.committed do runUpdates() end
+    ns.UI.setTab(3)                                   -- clicked while the plan looks unlocked
+    finish()
+    assert(ch.commit.Tailoring == locked, "Do it mid-calculation keeps the locked plan")
+    assert(not ns.UI.busyFor, "overlay gone when done")
+    ns.recalc()
+    assert(ns.UI.busyFor, "overlay for the player's own change")
+    finish()
+    assert(not ns.UI.busyFor, "overlay gone")
+    fire("BAG_UPDATE_DELAYED")
+    ns.recalc()                                       -- the player changes something meanwhile
+    assert(ns.UI.busyFor, "overlay joins a silent update")
+    finish()
+    assert(not ns.UI.busyFor, "overlay gone after both")
+    debugprofilestop = nil
+end
 print("sim ok")

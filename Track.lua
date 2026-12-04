@@ -85,7 +85,7 @@ local function onSkillUp(profName, old, new)
         end
         track()[now.recipe.id] = nil -- fresh luck count for the new step
     end
-    end)
+    end, true)
 end
 
 local function checkSkill()
@@ -148,6 +148,11 @@ f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 f:RegisterEvent("SKILL_LINES_CHANGED")
 pcall(f.RegisterEvent, f, "CHAT_MSG_SKILL")
 f:SetScript("OnEvent", function(_, event, unit, _, spellID)
+    if event == "UNIT_SPELLCAST_SUCCEEDED" and unit == "player" and spellID and ProfPathDB and ProfPathDB.chars then
+        local batch = ns.Recipes.char().batch -- one craft less to go in this batch (also with tracking off)
+        local rec = batch and batch[spellID]
+        if rec and rec.left > 0 then rec.left = rec.left - 1 end
+    end
     if not (ProfPathDB and ProfPathDB.options.track) then return end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if unit == "player" and spellID then onCast(spellID) end

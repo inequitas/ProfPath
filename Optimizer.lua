@@ -103,6 +103,53 @@ local function craftCost(ctx, r, unitCost)
     return math.max(c, 0) + CRAFT_TIEBREAK + (ctx.effort or 0)
 end
 
+-- Materials you craft yourself (bolts, cured hides) can give skill points too. Lists what one craft of
+-- `r` makes you craft first: { { recipe, crafts }, ... }, down the chain. share[itemID] = part of that
+-- material you craft rather than take from your stock (default all of it).
+local function sideCrafts(r, unitCost, share)
+    local out = {}
+    local function walk(itemID, qty)
+        local _, src, via = unitCost(itemID)
+        if src ~= "craft" then return end
+        local n = qty * (share and share[itemID] or 1) / (via.productQty or 1)
+        if n <= 0 then return end
+        if not via.noLevel then out[#out + 1] = { via, n } end
+        for _, rg in ipairs(via.reagents) do walk(rg[1], rg[2] * n) end
+    end
+    for _, rg in ipairs(r.reagents) do walk(rg[1], rg[2]) end
+    return out
+end
+
+-- Crafts each step really takes, counting the points from crafting its materials. Materials already
+-- in the bags (stock) are used first and give none.
+local function countCrafts(steps, unitCost, stock)
+    local left = {}
+    for id, n in pairs(stock or {}) do left[id] = n end
+    for _, st in ipairs(steps) do
+        local r, crafts = st.recipe, 0
+        for k = st.fromSkill, st.toSkill - 1 do
+            local todo = 1 -- of this skill point
+            while todo > 1e-9 do
+                local pts, take = O.chance(r, k) * (r.skillUps or 1), {}
+                local function walk(itemID, qty)
+                    local _, src, via = unitCost(itemID)
+                    if src ~= "craft" then return end
+                    if (left[itemID] or 0) > 1e-9 then take[itemID] = (take[itemID] or 0) + qty; return end
+                    local n = qty / (via.productQty or 1)
+                    if not via.noLevel then pts = pts + n * O.chance(via, k) * (via.skillUps or 1) end
+                    for _, rg in ipairs(via.reagents) do walk(rg[1], rg[2] * n) end
+                end
+                for _, rg in ipairs(r.reagents) do walk(rg[1], rg[2]) end
+                local n = todo / pts
+                for id, q in pairs(take) do n = math.min(n, left[id] / q) end -- until a stock runs out
+                for id, q in pairs(take) do left[id] = left[id] - q * n end
+                crafts, todo = crafts + n, todo - n * pts
+            end
+        end
+        st.expectedCrafts = crafts
+    end
+end
+
 -- One DP pass. Returns steps, totalCost.
 local function solve(ctx, unitCost)
     local s0, target = ctx.skill, ctx.target
@@ -117,8 +164,11 @@ local function solve(ctx, unitCost)
             recipes[#recipes + 1] = r
         end
     end
-    local net = {}
-    for i, r in ipairs(recipes) do net[i] = craftCost(ctx, r, unitCost) end
+    local net, side = {}, {}
+    for i, r in ipairs(recipes) do
+        net[i] = craftCost(ctx, r, unitCost)
+        side[i] = net[i] < INF and sideCrafts(r, unitCost, ctx.craftShare) or {}
+    end
     -- Tie-breaks between equally cheap ways to the next point (within TIE copper): the higher net
     -- yield per point (what the crafts sell for minus their materials, not floored at 0 like the
     -- cost), then the shorter craft time per point, then the lower recipe ID (the recipe list's
@@ -158,7 +208,9 @@ local function solve(ctx, unitCost)
             local p = O.chance(r, s)
             if ctx.lockAt and ctx.lockAt(s) ~= r.id then p = 0 end -- locked plan: this skill's recipe only
             if p > 0 and net[i] < INF and g[i] < INF then
-                local per = 1 / (p * (r.skillUps or 1)) -- crafts per point
+                local pts = p * (r.skillUps or 1)
+                for _, sc in ipairs(side[i]) do pts = pts + sc[2] * O.chance(sc[1], s) * (sc[1].skillUps or 1) end
+                local per = 1 / pts -- crafts per point
                 local step = g[i] + net[i] * per
                 if step < best - TIE or (step <= best + TIE and (not bestI or beats(i, per, bestI, bestPer))) then
                     best, bestI, bestPer = step, i, per
@@ -192,11 +244,7 @@ local function solve(ctx, unitCost)
                 cost = dist[hi] - dist[s] })
         end
     end
-    for _, st in ipairs(steps) do
-        local r, crafts = st.recipe, 0
-        for k = st.fromSkill, st.toSkill - 1 do crafts = crafts + 1 / (O.chance(r, k) * (r.skillUps or 1)) end
-        st.expectedCrafts = crafts
-    end
+    countCrafts(steps, unitCost, ctx.owned)
     return steps, dist[target], nil, dist
 end
 
@@ -205,11 +253,12 @@ end
 -- stock (optional) = { [itemID] = units you own }: a crafted item (bolts) comes out of it first, and
 -- only the rest is crafted.
 local function shoppingList(steps, unitCost, stock)
-    local need, crafted, left = {}, {}, {}
+    local need, crafted, left, made = {}, {}, {}, {} -- made: units wanted of each crafted item
     for id, n in pairs(stock or {}) do left[id] = n end
     local function add(itemID, qty)
         local _, src, via = unitCost(itemID)
         if src == "craft" then
+            made[itemID] = (made[itemID] or 0) + qty
             local take = math.min(left[itemID] or 0, qty)
             if take > 0 then
                 left[itemID] = left[itemID] - take
@@ -227,7 +276,7 @@ local function shoppingList(steps, unitCost, stock)
     for _, st in ipairs(steps) do
         for _, rg in ipairs(st.recipe.reagents) do add(rg[1], rg[2] * st.expectedCrafts) end
     end
-    return need, crafted
+    return need, crafted, made
 end
 
 -- Craft bought materials from free stock where you can: an item the plan buys (Heavy Leather) that a
@@ -297,6 +346,8 @@ local function optimizeWith(ctx, zeroFree)
     -- free[itemID] = units that cost nothing (stock you started with). ownedFree = everything owned.
     local free = ctx.free or (ctx.ownedFree == true and owned) or {}
     local stockFree = free -- kept for convertFree below, also in the "market" pass
+    local inBags = {} -- free stock that is really there
+    for id, n in pairs(stockFree) do inBags[id] = math.min(n, owned[id] or 0) end
 
     -- Free stock only covers the units you have. Before the quantity needed is known, price a free
     -- item as the average over a typical amount (FREE_REF units) with the free units at 0, so a few
@@ -315,9 +366,14 @@ local function optimizeWith(ctx, zeroFree)
         local cost = (ctx.price and ctx.price(itemID, buy)) or market / FREE_REF * buy
         return cost / FREE_REF
     end
-    local override = {}
+    local override, crafted = {}, nil
     if atMarket then free = {} end -- choose as if nothing were owned
     for itemID, n in pairs(free) do if n > 0 then override[itemID] = zeroFree and 0 or freeAverage(itemID, n) end end
+
+    -- Part of each crafted material that isn't covered by your stock: only that part gives points.
+    -- Assumes a typical amount first, then uses what the plan needs.
+    ctx.craftShare = {}
+    for id, n in pairs(inBags) do ctx.craftShare[id] = math.max(0, 1 - n / FREE_REF) end
 
     local steps, total, stuckAt, unitCost, missing, need, dist
     local signature
@@ -335,7 +391,9 @@ local function optimizeWith(ctx, zeroFree)
             -- dist: cheapest cost to reach each skill before getting stuck (used for budget fitting)
             return { ok = false, stuckAt = stuckAt, missing = missing, dist = dist }
         end
-        need = shoppingList(steps, unitCost)
+        local made
+        need, crafted, made = shoppingList(steps, unitCost)
+        for id, n in pairs(made) do ctx.craftShare[id] = math.max(0, 1 - (inBags[id] or 0) / n) end
 
         local sig = {}
         for _, st in ipairs(steps) do sig[#sig + 1] = tostring(st.recipe.id) .. ":" .. st.fromSkill end
@@ -399,9 +457,6 @@ local function optimizeWith(ctx, zeroFree)
             need = shoppingList(steps, unitCost)
         end
     end
-    local inBags = {} -- free stock that is really there
-    for id, n in pairs(stockFree) do inBags[id] = math.min(n, owned[id] or 0) end
-    local crafted
     need, crafted = shoppingList(steps, unitCost, inBags)
     local partial = ctx.noConvert and {} or convertFree(need, crafted, producers, stockFree, unitCost)
 
@@ -576,25 +631,33 @@ function O.remaining(recipe, crafts, intermediates, bagCount)
     return short, used, craftsLeft
 end
 
--- ---------- batch size (batch mode, Do it tab) ----------
--- A batch is fixed once set. rec (remembered per step, or nil), fresh = crafts the gold allows now
--- (learn cost included), covered = crafts the bags hold materials for, crafts = crafts left in the
--- step. Returns crafts for this batch and the updated rec:
---   * new batch: sized from the gold, or adopts the bags if they already hold >= 85% of that;
---   * while buying (not all in the bags yet): the same size, so the list shows what's missing;
---   * once all bought: what the bags cover, counting down as you craft;
---   * used up (bags empty again): the next batch is sized fresh.
-function O.batchSize(rec, fresh, covered, crafts)
-    if rec and rec.ready and covered == 0 then rec = nil end
-    if not rec then
-        local n = (covered > 0 and covered >= math.floor(fresh * 0.85)) and covered or fresh
-        rec = { n = n }
+-- ---------- batches (batch mode, Do it tab) ----------
+-- A batch is what you buy, craft and vendor in one go. rec is remembered per recipe:
+--   no = batch number, n = its size, left = crafts still to make (Track counts them down),
+--   miss = units missing from the bags when it was sized, bought = you started buying for it.
+-- Until you buy or craft something for it, it follows your gold (e.g. while you vendor the previous
+-- batch). From then on it's fixed until it's used up.
+-- o: plan (a new plan starts over), crafts (left in the step), fresh (crafts the gold allows now, with
+-- what's in the bags), missing(n, rec) (units still to get for n crafts; with rec, by its own list).
+-- Returns rec, and true if it was (re)sized now.
+function O.nextBatch(rec, o)
+    if rec and rec.plan ~= o.plan then rec = nil end
+    if rec and rec.left <= 0 then rec = { no = rec.no + 1, plan = o.plan, typical = rec.typical } end
+    rec = rec or { no = 1, plan = o.plan }
+    if rec.n then
+        if rec.left < rec.n then return rec, false end
+        if not rec.bought and o.missing(rec.n, rec) < rec.miss then rec.bought = true end
+        if rec.bought then return rec, false end
     end
-    if covered >= rec.n then rec.ready = true end
-    local size = rec.ready and math.max(1, math.min(crafts, covered)) or math.min(crafts, rec.n)
-    return size, rec
+    local n = math.max(1, math.min(o.fresh, o.crafts))
+    -- small price changes don't count: 33 crafts doesn't become 34 and back while you're at the auction house
+    if rec.n and rec.n <= o.crafts and math.abs(n - rec.n) * 10 <= rec.n then n = rec.n end
+    rec.n = n
+    rec.left = rec.n
+    rec.miss = o.missing(rec.n)
+    rec.typical = math.max(rec.typical or 0, rec.n) -- for "batch 2 of ~5"
+    return rec, true
 end
-
 -- ---------- fitting a plan to the gold you have ----------
 -- Finds the furthest skill (<= target) reachable within `budget`, with the cheapest plan to get there.
 -- mode "batch":   counts the net cost (gold spent minus what vendoring the crafted items returns), as
@@ -692,6 +755,20 @@ function O.dominated(ctx, factor)
         return known, lb
     end
 
+    -- Most points crafting one craft's materials could add at skill s (so no recipe is pruned too early).
+    local function sidePoints(r, s, depth)
+        local sum = 0
+        for _, rg in ipairs(depth < 4 and r.reagents or {}) do
+            local most = 0
+            for _, m in ipairs(makers[rg[1]] or {}) do
+                local p = (m.noLevel and 0 or O.chance(m, s) * (m.skillUps or 1)) + sidePoints(m, s, depth + 1)
+                most = math.max(most, p / (m.productQty or 1))
+            end
+            sum = sum + most * rg[2]
+        end
+        return sum
+    end
+
     local best = {}
     for s = s0, target - 1 do best[s] = INF end
     local bounds = {}
@@ -737,7 +814,7 @@ function O.dominated(ctx, factor)
             local p = O.chance(r, s)
             if p > 0 then
                 useful = true
-                local perPoint = (b.lb + CRAFT_TIEBREAK + (ctx.effort or 0)) / (p * (r.skillUps or 1))
+                local perPoint = (b.lb + CRAFT_TIEBREAK + (ctx.effort or 0)) / (p * (r.skillUps or 1) + sidePoints(r, s, 0))
                 if not (perPoint > b.margin * best[s]) then beatenEverywhere = false; break end
             end
         end

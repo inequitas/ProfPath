@@ -374,13 +374,15 @@ local function finished()
     for _, cb in ipairs(cbs) do pcall(cb) end
 end
 -- onDone (optional): called once the new plan is in ns.state.
-function ns.recalc(onDone)
+-- quiet: a background update (bags, gold, skill-up): what's on screen stays until the new plan is drawn,
+-- without the "Calculating" overlay.
+function ns.recalc(onDone, quiet)
     if onDone then recalcDone[#recalcDone + 1] = onDone end
     if not (debugprofilestop and CreateFrame and coroutine and coroutine.create) then recalcNow(); finished(); return end
+    if not quiet and ns.UI.setBusy then ns.UI.setBusy(true) end
     if recalcCo then recalcAgain = true; return end
     recalcCo = coroutine.create(recalcNow)
     ns.recalcBusy = true
-    if ns.UI.setBusy then ns.UI.setBusy(true) end
     local function step()
         local t0 = debugprofilestop()
         while recalcCo do
@@ -392,7 +394,7 @@ function ns.recalc(onDone)
                 if geterrorhandler then geterrorhandler()(err) end
             elseif coroutine.status(recalcCo) == "dead" then
                 recalcCo, ns.recalcBusy = nil, false
-                if recalcAgain then recalcAgain = false; ns.recalc()
+                if recalcAgain then recalcAgain = false; ns.recalc(nil, true) -- an overlay already up stays up
                 else
                     if ns.UI.setBusy then ns.UI.setBusy(false) end
                     finished()
@@ -416,14 +418,17 @@ end
 function ns.requestRecalc()
     if pendingRecalc or not ns.UI.isShown() or ns.Prices.scanning then return end
     pendingRecalc = true
-    C_Timer.After(1, function() pendingRecalc = false; ns.recalc() end)
+    C_Timer.After(1, function() pendingRecalc = false; ns.recalc(nil, true) end)
 end
 
 -- Only re-render (e.g. item names finished loading); no recalculation.
 function ns.requestRedraw()
     if pendingRedraw or not ns.UI.isShown() or not state.result then return end
     pendingRedraw = true
-    C_Timer.After(0.5, function() pendingRedraw = false; ns.UI.show(state) end)
+    C_Timer.After(0.5, function()
+        pendingRedraw = false
+        if not ns.recalcBusy then ns.UI.show(state) end -- a running recalculation draws when it's done
+    end)
 end
 
 local function requestCapture()
@@ -454,6 +459,27 @@ function ns.scanNeeded()
     if not state.items then ns.recalc() end
     pruneAt, pruneVersion, scanCtx = -1, -1, nil
     ns.Prices.scan(state.items or {}, ns.itemNeeded)
+end
+
+-- Live search for what the plan uses: each material, and what it's made of if you can craft it (so
+-- "buy the bolts or craft them" is decided on current prices).
+function ns.checkPlanPrices()
+    local res = state.result
+    if not (res and res.ok and res.steps[1] and AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return end
+    local ids, seen = {}, {}
+    local function add(itemID, depth)
+        if seen[itemID] then return end
+        seen[itemID] = true
+        ids[#ids + 1] = itemID
+        for _, r in ipairs(depth < 3 and state.recipes or {}) do
+            if r.learned and r.productID == itemID then
+                for _, rg in ipairs(r.reagents) do add(rg[1], depth + 1) end
+            end
+        end
+    end
+    for _, st in ipairs(res.steps) do for _, rg in ipairs(st.recipe.reagents) do add(rg[1], 1) end end
+    chat("Checking live prices for your plan's materials.")
+    ns.Prices.scan(ids, nil, true)
 end
 
 -- Parses an amount of money: "2" or "1.5" (gold), "1g 50s", "50s", "75c", "1g50s20c". Returns copper or nil.

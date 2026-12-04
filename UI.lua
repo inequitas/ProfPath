@@ -161,6 +161,11 @@ local function build()
     label:SetText("Calculating your plan...")
     local dots, acc = 0, 0
     busy:SetScript("OnUpdate", function(_, dt)
+        -- invisible at first, so a quick calculation doesn't flash
+        if UI.busyFor and UI.busyFor < 0.4 then
+            UI.busyFor = UI.busyFor + dt
+            if UI.busyFor >= 0.4 then busy:SetAlpha(1) end
+        end
         acc = acc + dt
         if acc < 0.3 then return end
         acc, dots = 0, (dots + 1) % 4
@@ -174,7 +179,11 @@ end
 -- Called by Core when a recalculation starts (true) and when it finished and drew (false).
 function UI.setBusy(on)
     if not UI.busy then return end
-    if on then UI.busy:Show() else UI.busy:Hide() end
+    if not on then UI.busyFor = nil; UI.busy:Hide(); return end
+    if UI.busyFor then return end -- already up
+    UI.busyFor = 0
+    UI.busy:SetAlpha(0)
+    UI.busy:Show()
 end
 
 local function showBar(on)
@@ -256,6 +265,11 @@ end
 function UI.setTab(i)
     current = i
     UI.scroll:SetVerticalScroll(0)
+    -- Mid-calculation the plan looks unlocked: wait, or Do it would lock a new plan over yours.
+    if i == 3 and ns.recalcBusy then
+        ns.recalc(function() if current == 3 then UI.setTab(3) end end)
+        return
+    end
     -- Opening Do it locks the plan (and records the starting stock) if it isn't locked yet.
     if i == 3 and lastState and not lastState.committed and lastState.result and lastState.result.ok
         and lastState.result.steps and #lastState.result.steps > 0 then
@@ -1249,6 +1263,64 @@ end
 
 -- ---------- tab 3: do it ----------
 
+-- The batch to buy and craft now (nil if the gold covers the whole step), plus the materials and
+-- crafted materials to show. A started batch keeps the list it started with, so a price change can't
+-- turn "craft the bolts from cloth" into "buy bolts" after you bought the cloth.
+local function currentBatch(state, st, crafts, bagCount)
+    local r, b, c = st.recipe, state.budget, ns.Recipes.char()
+    if not (b and b.mode == "batch" and crafts > 0) then return nil, st.materials, st.intermediates end
+    c.batch = c.batch or {}
+    for k in pairs(c.batch) do if type(k) ~= "number" then c.batch[k] = nil end end -- before 0.2.4: per skill point
+    local opt, lock = ProfPathDB.options, c.commit and c.commit[state.prof.name]
+    local rec = c.batch[r.id]
+    local plan = lock and ("%s:%s"):format(tostring(lock.t), tostring(opt.budgetAmount or "gold")) or rec and rec.plan or "-"
+
+    local function listOf(saved) -- crafted materials as this batch started with
+        local out = {}
+        for _, id in ipairs(saved.inter or {}) do
+            for _, rr in ipairs(state.recipes or {}) do if rr.id == id then out[#out + 1] = { recipe = rr } end end
+        end
+        return out
+    end
+    local function missing(n, saved)
+        local short = ns.Optimizer.remaining(r, n, saved and listOf(saved) or st.intermediates, bagCount)
+        local sum = 0
+        for _, q in pairs(short) do sum = sum + math.ceil(q - 1e-9) end
+        return sum
+    end
+    local unit = {}
+    for _, m in ipairs(st.materials) do unit[m.itemID] = m.source ~= "gather" and m.unitCost or 0 end
+    local function cost(n)
+        local short, sum = ns.Optimizer.remaining(r, n, st.intermediates, bagCount), 0
+        for id, q in pairs(short) do sum = sum + math.ceil(q - 1e-9) * (unit[id] or 0) end
+        return sum
+    end
+
+    local avail = b.gold - ((not r.learned) and (st.learnCost or 0) or 0)
+    -- your own gold: what you crafted and haven't vendored yet is part of it
+    if not b.custom and r.productID then avail = avail + bagCount(r.productID) * (ns.Prices.vendorSell(r.productID) or 0) end
+    local running = rec and rec.plan == plan and (rec.no > 1 or rec.left < rec.n or rec.bought or missing(rec.n, rec) < rec.miss)
+    if not running and cost(crafts) <= avail then
+        c.batch[r.id] = nil
+        return nil, st.materials, st.intermediates
+    end
+    local lo, hi = 0, crafts -- most crafts the gold allows
+    while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        if cost(mid) <= avail then lo = mid else hi = mid - 1 end
+    end
+    local sized
+    rec, sized = ns.Optimizer.nextBatch(rec, { plan = plan, crafts = crafts, fresh = lo, missing = missing })
+    c.batch[r.id] = rec
+    if sized then
+        rec.mats, rec.inter = {}, {}
+        for i, m in ipairs(st.materials) do rec.mats[i] = { itemID = m.itemID, source = m.source, unitCost = m.unitCost } end
+        for i, it in ipairs(st.intermediates) do rec.inter[i] = it.recipe.id end
+        return rec, st.materials, st.intermediates
+    end
+    return rec, rec.mats, listOf(rec)
+end
+
 local function renderDo(state)
     local prof, res = state.prof, state.result
     if not res.ok or #res.steps == 0 then
@@ -1322,70 +1394,51 @@ local function renderDo(state)
             { status = ICON_TODO })
     end
 
-    -- Batch mode: if this step's materials cost more than the budget (after any learn cost), show
-    -- one batch: as many crafts as the budget buys. After crafting and vendoring, the bag counts
-    -- drop and the list shows the next batch.
+    -- Batch mode: if this step's materials cost more than the budget (after any learn cost), show one
+    -- batch at a time: as many crafts as the budget buys.
     local crafts = math.ceil(st.expectedCrafts - 1e-9)
-    local batchCrafts
-    if b and b.mode == "batch" and crafts > 0 then
-        local avail = b.gold - ((not r.learned) and (st.learnCost or 0) or 0)
-        local perCraft = st.cash / st.expectedCrafts
-        if st.cash > avail and perCraft > 0 then
-            local fresh = math.max(1, math.min(crafts, floor(avail / perCraft)))
-            -- A batch is fixed once set: its size includes the learn cost, so learning the recipe (or a
-            -- small price change) doesn't grow it halfway. While buying, the list shows what's missing
-            -- for that batch; once it's all in the bags, the batch is what the bags cover and counts down
-            -- as you craft; when it's used up, the next batch is sized fresh from your gold.
-            local covered
-            for _, rg in ipairs(r.reagents or {}) do
-                local n = floor(bagCount(rg[1]) / rg[2])
-                covered = covered and math.min(covered, n) or n
-            end
-            covered = covered or 0
-            local c = ns.Recipes.char()
-            c.batch = c.batch or {}
-            local key = r.id .. ":" .. st.fromSkill
-            local rec
-            batchCrafts, rec = ns.Optimizer.batchSize(c.batch[key], fresh, covered, crafts)
-            c.batch[key] = rec
-            if batchCrafts >= crafts then batchCrafts = nil end
-        end
-    end
-    local scale = batchCrafts and batchCrafts / st.expectedCrafts or 1
-
+    local batch, materials, intermediates = currentBatch(state, st, crafts, bagCount)
+    local batchCrafts = batch and math.min(batch.left, crafts)
+    local scale = batch and math.min(batch.n, crafts) / st.expectedCrafts or 1
     -- Work out what is still missing, top-down from what is in your bags: reagents of the recipe
     -- first come out of the bags; any shortfall of a crafted reagent (e.g. Cured Light Hide) becomes
     -- crafts, and only those crafts need raw materials. So hides already crafted are never re-bought.
-    local short, used, craftsLeft = ns.Optimizer.remaining(r, batchCrafts or crafts, st.intermediates, bagCount)
+    local short, used, craftsLeft = ns.Optimizer.remaining(r, batchCrafts or crafts, intermediates, bagCount)
 
     -- 2. buy what this step (or this batch) needs
     if batchCrafts then
         local toPay, toGet = 0, 0 -- what is left to buy now, the same sums as the rows below
-        for _, m in ipairs(st.materials) do
+        for _, m in ipairs(materials) do
             local n = math.ceil((short[m.itemID] or 0) - 1e-9)
             toGet = toGet + n
             if m.source ~= "gather" then toPay = toPay + m.unitCost * n end
         end
-        local batches = math.ceil(crafts / batchCrafts)
+        local batches = batch.no + math.ceil((crafts - batchCrafts) / math.max(batch.typical or batch.n, 1))
+        -- the previous batch is still in the bags and you need its money for this one
+        local unsold = r.productID and bagCount(r.productID) or 0
+        local back = unsold * (ns.Prices.vendorSell(r.productID) or 0)
+        local sellFirst = batch.no > 1 and back > 0 and GetMoney and toPay > GetMoney()
         tex(nil, 0, y, CONTENT, 40, 1, 0.82, 0, 0.12)
         tex(nil, 0, y, 3, 40, 1, 0.82, 0, 0.9)
-        text("GameFontHighlight", 10, y + 5, CONTENT - 16, ("Batch 1 of ~%d:  |cffffffff%d crafts|r  -  %s")
-            :format(batches, batchCrafts, toGet == 0 and "you have all the materials"
+        text("GameFontHighlight", 10, y + 5, CONTENT - 16, ("Batch %d of ~%d:  |cffffffff%s|r  -  %s")
+            :format(batch.no, batches, batch.left < batch.n and ("%d of %d crafts left"):format(batchCrafts, batch.n)
+                or ("%d crafts"):format(batchCrafts), toGet == 0 and "you have all the materials"
                 or toPay > 0 and ("%s left to buy"):format(money(toPay)) or "materials left to gather"))
         text("GameFontDisableSmall", 10, y + 22, CONTENT - 16,
-            "Craft them, vendor the results, then come back: this list updates from your bags for the next batch.")
+            sellFirst and ("Vendor the %d %s in your bags first (about %s)."):format(unsold, itemName(r.productID), money(back))
+                or "Craft them, then vendor the results: the next batch shows when this one is used up.")
         y = y + 46
     end
 
     -- Closest vendor for what still has to be bought from one (one stop if it's not much further).
     local vendorIDs = {}
-    for _, m in ipairs(st.materials) do
+    for _, m in ipairs(materials) do
         if m.source == "vendor" and math.ceil((short[m.itemID] or 0) - 1e-9) > 0 then vendorIDs[#vendorIDs + 1] = m.itemID end
     end
     local vendors = #vendorIDs > 0 and ns.Recipes.vendorPlan(vendorIDs) or {}
     local lastVendor
 
-    for i, m in ipairs(st.materials) do
+    for i, m in ipairs(materials) do
         local buy = math.ceil((short[m.itemID] or 0) - 1e-9)
         local have, use = bagCount(m.itemID), used[m.itemID] or 0
         local sub
@@ -1403,14 +1456,16 @@ local function renderDo(state)
     end
 
     -- 3. intermediates still to craft
-    for _, it in ipairs(st.intermediates) do
+    for _, it in ipairs(intermediates) do
         local left = craftsLeft[it.recipe] or 0
         local have = bagCount(it.recipe.productID)
         local parts = {}
         for _, rg in ipairs(it.recipe.reagents) do parts[#parts + 1] = rg[2] .. "x " .. itemName(rg[1]) end
+        local pUp = it.recipe.noLevel and 0 or floor(ns.Optimizer.chance(it.recipe, prof.rank or st.fromSkill) * 100 + 0.5)
         line(itemIcon(it.recipe.productID), num() .. ("Craft %s  |cff888888x%d|r"):format(it.recipe.name or "?", left),
             left == 0 and ("you have enough (%d)"):format(have) or ("each from " .. table.concat(parts, ", ")
-                .. (station(it.recipe) and ("  -  at a " .. station(it.recipe)) or "")),
+                .. (station(it.recipe) and ("  -  at a " .. station(it.recipe)) or "")
+                .. (pUp > 0 and ("  -  %d%% chance of a skill point"):format(pUp) or "")),
             ("have %d"):format(have), { status = left == 0 and ICON_OK or ICON_TODO, rightW = 90 })
     end
 

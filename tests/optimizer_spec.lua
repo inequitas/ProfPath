@@ -441,28 +441,27 @@ test("a few free units of a raw material don't make crafting the intermediate lo
     end
 end)
 
-test("batch: fixed once set, learning the recipe doesn't grow it, counts down, then resizes", function()
-    -- Real case: 5g budget, 15s learn cost -> 12 crafts; after learning, the gold would allow 13.
-    local size, rec = O.batchSize(nil, 12, 0, 92)        -- nothing bought yet
-    eq(size, 12, "first batch from the gold")
-    size, rec = O.batchSize(rec, 12, 5, 92)               -- bought part of it
-    eq(size, 12, "while buying: same batch, list shows the rest")
-    size, rec = O.batchSize(rec, 12, 12, 92)              -- all bought
-    eq(size, 12, "all in the bags")
-    size, rec = O.batchSize(rec, 13, 12, 92)              -- learned the recipe: gold allows 13 now
-    eq(size, 12, "learning the recipe doesn't grow the batch")
-    size, rec = O.batchSize(rec, 13, 7, 87)               -- crafted 5
-    eq(size, 7, "counts down while crafting, nothing to buy")
-    size, rec = O.batchSize(rec, 13, 0, 80)               -- batch used up (vendored)
-    eq(size, 13, "next batch sized fresh")
-    eq(rec.ready, nil, "and not bought yet")
-end)
-
-test("batch: bags already holding nearly a full batch are adopted", function()
-    local size = O.batchSize(nil, 13, 12, 92)             -- your state after the update
-    eq(size, 12)
-    size = O.batchSize(nil, 13, 4, 92)                    -- a few leftovers: normal batch
-    eq(size, 13)
+test("batch: fixed once you start buying, counts down, then the next one", function()
+    local need, o = 12, { plan = "a", crafts = 92, fresh = 12 } -- need: units still missing for the batch
+    o.missing = function() return need end
+    local rec = O.nextBatch(nil, o)
+    eq(rec.n, 12, "first batch from the gold"); eq(rec.no, 1)
+    o.fresh = 14; rec = O.nextBatch(rec, o)
+    eq(rec.n, 14, "nothing bought yet: follows the gold")
+    o.fresh = 15; rec = O.nextBatch(rec, o)
+    eq(rec.n, 14, "a small price change doesn't resize it")
+    need = 5; o.fresh = 3; rec = O.nextBatch(rec, o)      -- bought part of it, gold went down
+    eq(rec.n, 14, "while buying: same batch"); eq(rec.left, 14)
+    need = 0; o.fresh = 30; rec = O.nextBatch(rec, o)
+    eq(rec.n, 14, "all bought: same batch")
+    rec.left = 9; need = 40; o.crafts = 70; rec = O.nextBatch(rec, o) -- crafted 5, skill went up, prices moved
+    eq(rec.left, 9, "counts down, doesn't restart"); eq(rec.no, 1)
+    rec.left = 0; o.fresh = 2; rec = O.nextBatch(rec, o)
+    eq(rec.no, 2, "next batch"); eq(rec.n, 2)
+    o.fresh = 20; rec = O.nextBatch(rec, o)               -- vendored the first batch
+    eq(rec.no, 2); eq(rec.n, 20, "grows with the gold until you start buying")
+    o.plan = "b"; rec = O.nextBatch(rec, o)
+    eq(rec.no, 1, "a new plan starts over")
 end)
 
 test("owned materials are free", function()
@@ -596,6 +595,31 @@ test("owning some bolts doesn't make buying the rest look cheap", function()
     local st = res.steps[1]
     local short, used, left = O.remaining(st.recipe, 26, st.intermediates, function(id) return own[id] or 0 end)
     eq(used[2996], 60); eq(left[bolt], 18, "bolts to craft"); eq(short[2589], 36, "cloth to buy"); eq(short[2996], nil)
+end)
+test("crafting materials gives skill points too", function()
+    -- each shirt takes 2 bolts; shirt and bolts always give a point: 3 points per shirt
+    local bolt = R{ id = 1, yellow = 50, gray = 60, productID = 200, reagents = { { 100, 1 } }, noLevel = false }
+    local shirt = R{ id = 2, yellow = 50, gray = 60, reagents = { { 200, 2 } } }
+    local prices = { [100] = 10, [200] = 100 }
+    local function plan(own)
+        return O.optimize(ctxWith(prices, { bolt, shirt }, { onlyLevel = { [2] = true }, owned = own, free = own }))
+    end
+    near(plan({}).steps[1].expectedCrafts, 3, "9 points")
+    -- 4 bolts owned: 2 shirts give 1 point each, the other 7 points take 7/3 shirts
+    near(plan({ [200] = 4 }).steps[1].expectedCrafts, 2 + 7 / 3, "owned bolts give no points")
+    near(plan({ [200] = 99 }).steps[1].expectedCrafts, 9, "all bolts owned")
+    prices[200] = 5 -- cheaper to buy: nothing crafted, no extra points
+    near(plan({}).steps[1].expectedCrafts, 9, "bought bolts give no points")
+end)
+
+test("material points can decide which recipe is cheapest", function()
+    local bolt = R{ id = 1, yellow = 50, gray = 60, productID = 200, reagents = { { 100, 1 } } }
+    local shirt = R{ id = 2, yellow = 50, gray = 60, reagents = { { 200, 2 } } } -- 20 per craft, 3 points
+    local belt = R{ id = 3, yellow = 50, gray = 60, reagents = { { 101, 1 } } }  -- 12 per craft, 1 point
+    local ctx = ctxWith({ [100] = 10, [101] = 12, [200] = 100 }, { bolt, shirt, belt }, { onlyLevel = { [2] = true, [3] = true } })
+    local res = O.optimize(ctx)
+    eq(#res.steps, 1); eq(res.steps[1].recipe.id, 2)
+    assert(not O.dominated(ctx, 1.5)[shirt], "not pruned from the scan")
 end)
 test("random instances: pruning never loses the optimum", function()
     math.randomseed(7)
