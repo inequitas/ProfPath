@@ -857,6 +857,55 @@ do
     ns.recalc()
 end
 
+-- a locked plan that can't be worked out stays locked, says why, and comes back
+do
+    local ch, opt = ns.Recipes.char(), ProfPathDB.options
+    ns.selectProfessionByName("Tailoring")
+    local rank = ns.state.prof.rank or 1
+    local function lock(id)
+        ch.commit.Tailoring = { ids = { [id] = true }, steps = { { rank, rank + 5, id } }, target = rank + 5, t = time(),
+            range = opt.range or false, fixed = opt.target or false }
+        ns.recalc()
+    end
+    lock(99999) -- a recipe this character can't use
+    local st = ns.state
+    assert(not st.committed and st.lockLost and st.lockLost.skill == rank, "lost lock shown as such")
+    assert(ch.commit.Tailoring and ch.commit.Tailoring.ids[99999], "the lock is kept")
+    assert(st.alert and st.alert.text:find("can't continue", 1, true), "said once")
+    ns.UI.setTab(3)
+    assert(ch.commit.Tailoring.ids[99999], "opening Do it doesn't lock the new plan over it")
+    local log = ch.lockLog[#ch.lockLog]
+    assert(log[2] == "Tailoring" and log[3]:find("can't continue", 1, true), "logged: " .. tostring(log[3]))
+    lock(3915)
+    assert(st.committed and not st.lockLost, "a workable lock is followed again")
+    ns.uncommitPlan()
+    assert(ch.lockLog[#ch.lockLog][3] == "unlocked: New plan")
+end
+
+-- someone else's profession window (a chat link): not read as yours
+do
+    local T, ch = C_TradeSkillUI, ns.Recipes.char()
+    local known = {}
+    for id in pairs(ch.learned.Tailoring) do known[id] = true end
+    local getAll, info = T.GetAllRecipeIDs, T.GetBaseProfessionInfo
+    T.GetAllRecipeIDs = function() return { 2387, 3915, 12046, 3914 } end
+    T.GetRecipeInfo = function(id) return { learned = true, relativeDifficulty = 0, name = "R" .. id } end
+    T.IsTradeSkillLinked = function() return true end
+    ns.Recipes.captureWindow()
+    assert(not ch.learned.Tailoring[12046], "linked window ignored")
+    T.IsTradeSkillLinked = nil
+    T.GetBaseProfessionInfo = function() return { professionName = "Tailoring", skillLevel = 300, maxSkillLevel = 300, professionID = 197 } end
+    ns.Recipes.captureWindow()
+    assert(not ch.learned.Tailoring[12046], "a window at another skill than yours is ignored")
+    T.GetBaseProfessionInfo = info
+    T.GetAllRecipeIDs = function() return {} end
+    ns.Recipes.captureWindow()
+    assert(ch.learned.Tailoring[3915], "a list still loading changes nothing")
+    T.GetAllRecipeIDs = getAll
+    T.GetRecipeInfo = function(id) return { learned = id ~= 12046, relativeDifficulty = 0, name = "R" .. id } end
+    ns.recalc()
+end
+
 -- scroll bar: handle as long as the visible part of the page, drags the right way, gone when all fits
 do
     local range, at, len, offset, shown, cy, down = 100, 0, nil, nil, nil, 900, true

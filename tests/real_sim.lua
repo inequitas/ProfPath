@@ -47,7 +47,7 @@ end
 assert(key, "no saved character with " .. profName)
 local sk = char.skill[profName]
 local rank = tonumber(arg[3]) or sk.rank
-local realm, name = key:match("^(.-)%-(.*)$") -- "Nocktoria-CAMWOW EU4 Realm 1 PvE"
+local realm, name = key:match("^(.-)%-(.*)$") -- "Name-Realm"
 UnitName = function() return realm end
 GetRealmName = function() return name end
 GetMoney = function() return tonumber(arg[6]) or 196100 end

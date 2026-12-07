@@ -141,6 +141,23 @@ function R.captureWindow()
     local c = R.char()
     local line = hasRecipes(lineID) and lineID or skillLineByName(name)
     if not line then return end -- gathering profession window (e.g. Skinning): nothing to craft
+    -- Someone else's profession (a link in chat, a guild member, an NPC): not yours, so don't read it.
+    -- Otherwise their recipes count as known and the plan skips learning them.
+    for _, f in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting", "IsTradeSkillGuildMember" }) do
+        if T[f] then
+            local ok, yes = pcall(T[f])
+            if ok and yes then return end
+        end
+    end
+    if GetProfessions and GetProfessionInfo then -- and the skill must be yours
+        local res = { pcall(GetProfessions) }
+        for i = 2, 8 do
+            if res[1] and res[i] then
+                local pName, _, pRank = GetProfessionInfo(res[i])
+                if pName == name and pRank and rank and pRank ~= rank then return end
+            end
+        end
+    end
     c.skill[name] = { rank = rank, max = max, skillLine = line, t = time() }
     -- You just opened this profession's window: show it in ProfPath too (once per opening).
     if R.switchOnOpen then c.selectedProf, R.switchOnOpen = name, false end
@@ -176,6 +193,7 @@ function R.captureWindow()
             end
         end
     end
+    if not next(learned) and not next(live) then return end -- the list is still loading: try again later
     c.learned[name] = learned
     c.live[name] = live
     c.mismatches = c.mismatches or {}

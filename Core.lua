@@ -109,6 +109,14 @@ end
 
 -- ---------- recalculation ----------
 
+-- Why a plan was locked or unlocked, last 10 (kept in the saved variables, to find out afterwards).
+function ns.lockLog(profName, what)
+    local c = ns.Recipes.char()
+    c.lockLog = c.lockLog or {}
+    table.insert(c.lockLog, { time(), profName, what })
+    while #c.lockLog > 10 do table.remove(c.lockLog, 1) end
+end
+
 local state = { index = 1 }
 ns.state = state
 
@@ -165,7 +173,10 @@ local function recalcNow()
     local before = c0.lastMax[prof.name]
     c0.lastMax[prof.name] = prof.max
     if before and prof.max and prof.max > before then
-        if c0.commit then c0.commit[prof.name] = nil end
+        if c0.commit and c0.commit[prof.name] then
+            c0.commit[prof.name] = nil
+            ns.lockLog(prof.name, ("unlocked: cap %d -> %d"):format(before, prof.max))
+        end
         if ns.Track then
             ns.Track.notify(("Rank trained (cap %d)! Re-planned with the new recipes; check the Plan tab."):format(prof.max))
         end
@@ -181,11 +192,13 @@ local function recalcNow()
     c.commit, c.stock = c.commit or {}, c.stock or {}
     local commit, stock = c.commit[prof.name], c.stock[prof.name]
     if commit and (prof.rank or 0) >= commit.target then -- target reached: done, start fresh
+        ns.lockLog(prof.name, "done: reached " .. commit.target)
         c.commit[prof.name], c.stock[prof.name], commit, stock = nil, nil, nil, nil
     end
     -- "How far ahead" changed since the plan was locked (or it was locked before this was stored):
     -- plan fresh to the new end point. The starting stock stays.
     if commit and (commit.range ~= (opt.range or false) or commit.fixed ~= (opt.target or false)) then
+        ns.lockLog(prof.name, "unlocked: how far ahead changed")
         c.commit[prof.name], commit = nil, nil
     end
     local free = {}
@@ -220,7 +233,7 @@ local function recalcNow()
     end
     state.makeCtx = ctx
 
-    state.budget, state.committed, state.better = nil, nil, nil
+    state.budget, state.committed, state.better, state.lockLost = nil, nil, nil, nil
     local mode = opt.budget or "off"
     local gold = (mode ~= "off" and GetMoney) and (opt.budgetAmount or math.max(0, GetMoney() - (opt.reserve or 0))) or nil
     local t0 = debugprofilestop and debugprofilestop()
@@ -254,6 +267,7 @@ local function recalcNow()
         end
         local locked = ns.Optimizer.optimize(ctx(target, commit.ids, lockAt))
         if locked.ok then
+            commit.lostAt = nil
             state.result, state.committed = locked, commit
             if gold then state.budget = { mode = mode, gold = gold, reach = target, full = target, limited = false,
                 custom = opt.budgetAmount ~= nil } end
@@ -271,8 +285,25 @@ local function recalcNow()
                 end
             end
         else
-            commit = nil -- locked recipes no longer workable (e.g. a price vanished): plan fresh below
-            c.commit[prof.name] = nil
+            -- The locked plan can't be worked out right now (a material without a price, a recipe the
+            -- profession window didn't list yet...). Keep the lock: it comes back as soon as it works.
+            -- Meanwhile show a new plan, clearly marked as not yours, and say why once.
+            local at = locked.stuckAt or prof.rank or 0
+            local rid = lockAt and lockAt(at)
+            if not rid then for _, ls in ipairs(commit.steps or {}) do if at >= ls[1] and at < ls[2] then rid = ls[3] end end end
+            local name
+            for _, r in ipairs(recipes) do if r.id == rid then name = r.name end end
+            name = name or (rid and ns.Data.recipes[rid] and ns.Data.recipes[rid][8]) or "its recipe"
+            state.lockLost = { skill = at, recipe = name, missing = locked.missing or {} }
+            if commit.lostAt ~= at then
+                commit.lostAt = at
+                ns.lockLog(prof.name, ("can't continue at %d (%s, %d unpriced)"):format(at, name, #(locked.missing or {})))
+                if ns.Track then
+                    ns.Track.notify(("Your locked plan can't continue at skill %d (%s). Check ProfPath before buying more.")
+                        :format(at, name))
+                end
+            end
+            commit = nil -- plan fresh below; c.commit stays
         end
     end
 
@@ -366,6 +397,7 @@ function ns.commitPlan(useResult)
     local opt = ProfPathDB.options
     c.commit[prof.name] = { ids = ids, steps = steps, target = res.steps[#res.steps].toSkill, t = time(),
         range = opt.range or false, fixed = opt.target or false } -- what "how far ahead" was when locked
+    ns.lockLog(prof.name, (useResult and "switched: " or "locked: ") .. #steps .. " steps to " .. c.commit[prof.name].target)
     if not c.stock[prof.name] then -- keep the existing stock when switching paths
         local stock = {}
         for id, n in pairs(state.haveNow or {}) do stock[id] = n end
@@ -380,6 +412,7 @@ function ns.uncommitPlan()
     local prof = state.prof
     if not prof then return end
     local c = ns.Recipes.char()
+    if c.commit and c.commit[prof.name] then ns.lockLog(prof.name, "unlocked: New plan") end
     if c.commit then c.commit[prof.name] = nil end
     if c.buyReady then c.buyReady[prof.name] = nil end -- prices may have changed: choose again
     ns.recalc()

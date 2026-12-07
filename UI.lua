@@ -271,7 +271,7 @@ function UI.setTab(i)
         return
     end
     -- Opening Do it locks the plan (and records the starting stock) if it isn't locked yet.
-    if i == 3 and lastState and not lastState.committed and lastState.result and lastState.result.ok
+    if i == 3 and lastState and not lastState.committed and not lastState.lockLost and lastState.result and lastState.result.ok
         and lastState.result.steps and #lastState.result.steps > 0 then
         ns.commitPlan()
         return
@@ -821,6 +821,22 @@ end
 
 -- Locked-plan notice with a New plan button, and a cheaper-path offer with a Switch button.
 local function lockBanner(state)
+    local lost = state.lockLost
+    if lost then
+        local why = {}
+        for i = 1, math.min(3, #lost.missing) do why[#why + 1] = itemName(lost.missing[i]) end
+        local reason = #why > 0 and ("no auction price for %s"):format(table.concat(why, ", "))
+            or ("%s isn't available there"):format(lost.recipe)
+        local f = text("GameFontHighlight", 10, y + 6, CONTENT - 150,
+            ("|cffff8800Your locked plan can't continue at skill %d|r (%s). What you see is a new plan, not yours: "
+            .. "don't buy for it unless you choose it. Your plan comes back by itself once it works again.")
+                :format(lost.skill, reason), "LEFT", true)
+        local h = math.max(f:GetStringHeight() + 12, 34)
+        tex(nil, 0, y, CONTENT, h, 1, 0.5, 0, 0.15)
+        tex(nil, 0, y, 3, h, 1, 0.5, 0, 0.9)
+        button("Use new plan", CONTENT - 130, 126, function() ns.commitPlan(state.result) end)
+        y = y + h + 6
+    end
     local cm = state.committed
     if not cm then return end
     text("GameFontDisableSmall", 6, y + 4, CONTENT - 150,
@@ -1498,8 +1514,17 @@ local function renderDo(state)
     if not r.learned then
         line(itemIcon(r.productID), num() .. "Learn " .. (r.name or "?"), learnText(r), money(r.learnCost or 0),
             { status = ICON_TODO })
-        if not (r.learnSource and r.learnSource.kind == "item") then
+        local ls = r.learnSource
+        if not (ls and ls.kind == "item") then
             trainerHint(prof.name, ns.Recipes.rankForSkill(r.learnReq or r.minSkill), nil, true)
+        elseif ls.from == "vendor" then -- a pattern or recipe sold by a vendor: the closest one
+            local v = ns.Recipes.vendorsFor(ls.itemID)[1]
+            if v then vendorHint(v, nil)
+            else
+                text("GameFontDisableSmall", 62, y, CONTENT - 70, "Sold by a vendor."
+                    .. (_G.LibQuestieDB and "" or " With Questie installed ProfPath can point you to the closest one."), "LEFT", true)
+                y = y + 24
+            end
         end
     else
         line(itemIcon(r.productID), num() .. "Learn " .. (r.name or "?"), "You know this recipe.", nil, { status = ICON_OK })
