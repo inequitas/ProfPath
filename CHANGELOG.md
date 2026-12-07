@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Changed**
+- **"How far ahead": To my cap or No limit.** "To my cap" now plans to your current cap (such as 225). The new "No limit" plans as far as your character level allows, training the next ranks on the way; the text says which. `/pp range cap` does the same as the button.
+- **What it costs to go all the way.** Prepare shows what reaching the highest skill your level allows would cost, gold aside, so you can see what a bigger budget or range would mean.
+- **Clearer Gold line.** It says how far your spending limit gets you ("skill 245 of 300").
+
 ## v0.2.4: Craft or buy *(2026-12-04)*
 
 **Added**

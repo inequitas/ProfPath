@@ -145,7 +145,13 @@ local function recalcNow()
     state.recipes = recipes
     -- Plan (and scan) only the next `range` points unless a fixed target is set ("all" = 300).
     -- Past your current cap the plan includes training the next rank(s), if your level allows.
-    local want = opt.target or (opt.range and (prof.rank or 0) + opt.range) or 300
+    local want = opt.target or 300
+    if not opt.target and opt.range == "cap" then
+        -- your current cap; already there: the next one (caps are 75 apart)
+        want = (prof.max or 75) > (prof.rank or 0) and (prof.max or 75) or (prof.max or 75) + 75
+    elseif not opt.target and opt.range then
+        want = (prof.rank or 0) + opt.range
+    end
     local level = UnitLevel and UnitLevel("player") or nil
     local rankUps, max, blocked = ns.Recipes.rankPath(prof, want, level)
     local target = math.min(want, max)
@@ -308,6 +314,26 @@ local function recalcNow()
             end
         end
     end
+    -- What going as far as your level allows would cost, gold aside (Prepare shows it). Not worked out
+    -- again while you follow a locked plan.
+    local _, top = ns.Recipes.rankPath(prof, 300, level)
+    state.topCost = state.topCost or {}
+    if top <= (prof.rank or 0) then
+        state.topCost[prof.name] = nil
+    elseif not commit then
+        local same = target == top and not (state.budget and state.budget.limited) and state.result
+        local r = same or ns.Optimizer.optimize(ctx(top))
+        if r and r.ok then
+            local ranks = 0
+            if not same then for _, rk in ipairs((ns.Recipes.rankPath(prof, top, level))) do ranks = ranks + rk.cost end end
+            local spend = r.cash + r.learnTotal + ranks
+            state.topCost[prof.name] = { skill = top, spend = spend, net = spend - (r.sellBack or 0), byLevel = blocked ~= nil }
+        else
+            state.topCost[prof.name] = { skill = top, stuckAt = r and r.stuckAt, byLevel = blocked ~= nil }
+        end
+    end
+    -- the ranks the plan to the top needs are not in state.result yet when `same`: added just below
+
     -- Rank training the plan needs (it goes past the current cap): add to the costs and show as steps.
     local res = state.result
     if res and res.ok then
@@ -542,7 +568,7 @@ local HELP = {
     "/profpath resale <0-1> - share of a product's AH value counted as recovered (now %s)",
     "/profpath owned on|off - on: everything in your bags counts as free; off (default): only what you had when you started the plan (Do it) is free, what you buy after is valued at its cost (now %s)",
     "/profpath target <skill|max> - stop at this skill (now %s)",
-    "/profpath range <points|all> - plan and scan only this many points ahead (now %s)",
+    "/profpath range <points|cap|all> - plan and scan only this many points ahead, to your current cap, or as far as you can (now %s)",
     "/profpath prune on|off - during scans, skip items only used by clearly too-expensive recipes (now %s)",
     "/profpath effort <copper> - extra cost per craft, to favour fewer crafts (now %d)",
     "/profpath track on|off - re-plan on every skill-up and alert when you should switch (now %s); /profpath minimap on|off; /profpath about",
@@ -720,8 +746,8 @@ SlashCmdList.PROFPATH = function(msg)
         chat("gather materials nobody sells yourself (ore, herbs, leather): " .. arg); ns.requestRecalc()
     elseif cmd == "prune" and (arg == "on" or arg == "off") then
         opt.prune = arg == "on"; chat("skip items only used by clearly too-expensive recipes: " .. arg)
-    elseif cmd == "range" and (arg == "all" or tonumber(arg)) then
-        opt.range = tonumber(arg) and math.max(5, math.floor(tonumber(arg))) or false
+    elseif cmd == "range" and (arg == "all" or arg == "cap" or tonumber(arg)) then
+        opt.range = tonumber(arg) and math.max(5, math.floor(tonumber(arg))) or arg == "cap" and "cap" or false
         if opt.target then opt.target = nil; chat("fixed target cleared") end
         chat("range = " .. (opt.range or "all")); ns.requestRecalc()
     else

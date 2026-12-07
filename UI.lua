@@ -707,7 +707,9 @@ local function renderPrepare(state)
         goldText = ("Plans fit the %s you have%s."):format(money(gold),
             (opt.reserve or 0) > 0 and (", keeping " .. money(opt.reserve) .. " aside") or "")
     end
-    if b and b.limited then goldText = goldText .. " It won't reach your goal: the Plan tab shows how far it gets." end
+    if b and b.limited and b.reach and b.full then
+        goldText = goldText .. (" That gets you to skill %d of %d; the Plan tab shows the steps."):format(b.reach, b.full)
+    end
     line(nil, "Gold", goldText, nil, { status = (b and b.limited) and ICON_TODO or ICON_OK })
     local goldChoice = mode == "off" and "off" or (opt.budgetAmount or UI.amountEditing) and "amount" or "mine"
     local function style() return ns.Settings and ns.Settings.buyStyle() or "batch" end
@@ -734,10 +736,32 @@ local function renderPrepare(state)
     y = y + 4
 
     -- How far ahead: a few distances, or a skill to stop at.
-    line(nil, "How far ahead", opt.target and ("Up to skill %d."):format(opt.target)
-        or opt.range and ("The next %d points (%d -> %d)."):format(opt.range, prof.rank or 0, state.target or 0)
-        or ("As far as you can go (%d)."):format(state.target or 0), nil, { status = ICON_OK })
-    local xEnd = choiceRow(34, 86, { { 15, "15 points" }, { 30, "30 points" }, { 50, "50 points" }, { false, "To my cap" } },
+    -- the plan's end point before the gold limit, and the ranks it trains on the way there
+    local full = b and b.full or state.target or 0
+    local trains, prevCap = {}, prof.max or 0
+    for _, rk in ipairs(state.rankUps or {}) do
+        if full > prevCap then trains[#trains + 1] = rk.name end
+        prevCap = rk.cap
+    end
+    local farText = opt.target and ("Up to skill %d."):format(opt.target)
+        or opt.range == "cap" and ("Your current cap: up to skill %d."):format(full)
+        or opt.range and ("The next %d points (%d -> %d)."):format(opt.range, prof.rank or 0, full)
+        or ("No limit: up to skill %d."):format(full)
+    if #trains > 0 then farText = farText .. (" Includes training %s."):format(table.concat(trains, " and ")) end
+    -- what the highest skill you can reach now would cost, gold aside
+    local top = state.topCost and state.topCost[prof.name]
+    if top and (top.skill > full or b and b.limited) then
+        local where = ("skill %d%s"):format(top.skill, top.byLevel and " (as far as your level allows)" or "")
+        if top.net then
+            farText = farText .. ("\nGoing all the way to %s costs about %s: %s to buy and learn, minus what vendoring returns.")
+                :format(where, money(math.max(0, top.net)), money(top.spend))
+        elseif top.stuckAt then
+            farText = farText .. ("\nTo see what reaching %s costs, choose No limit and scan the auction house."):format(where)
+        end
+    end
+    line(nil, "How far ahead", farText, nil, { status = ICON_OK })
+    local xEnd = choiceRow(34, 78, { { 15, "15 points" }, { 30, "30 points" }, { 50, "50 points" }, { "cap", "To my cap" },
+        { false, "No limit" } },
         opt.target and "skill" or (opt.range or false),
         function(v) opt.range, opt.target = v, nil; ns.recalc() end)
     text("GameFontHighlightSmall", xEnd + 6, y + 6, 50, "or up to")

@@ -4,6 +4,7 @@ local unpack = table.unpack or unpack
 
 -- ---- stubs ----
 local frames, events = {}, {}
+simTexts = {} -- every text the window sets
 local function newFrame()
     local f = { scripts = {}, shown = true } -- like WoW: new frames are shown
     function f:RegisterEvent(e) events[e] = events[e] or {}; table.insert(events[e], self) end
@@ -17,7 +18,7 @@ local function newFrame()
     end
     function f:CreateFontString()
         local fs = {}
-        function fs:SetText(t) self.text = t end
+        function fs:SetText(t) self.text = t; simTexts[#simTexts + 1] = t end
         function fs:GetStringHeight() return 100 end
         return setmetatable(fs, { __index = function() return function() end end })
     end
@@ -183,7 +184,28 @@ do
     assert(st.budget.limited and st.result.ok, "limited plan found")
     assert(st.target < 75 and st.target > 1, "stops early: " .. st.target)
     assert(st.result.cash + st.result.learnTotal <= GetMoney(), "fits the gold")
+    simTexts = {}
     ns.UI.setTab(1); ns.UI.setTab(2); ns.UI.setTab(3)        -- render with budget banners
+    local said = {}
+    for _, t in ipairs(simTexts) do
+        if t:find("gets you to skill " .. st.target .. " of 75", 1, true) then said.gold = true end
+        if t:find("No limit: up to skill 75.", 1, true) then said.range = true end
+    end
+    assert(said.gold and said.range, "Prepare says where the gold and the plan end")
+    local top = st.topCost and st.topCost.Tailoring
+    assert(top and top.skill == 75 and top.net and top.spend >= fullSpend - 1, "cost to the top, gold aside")
+    local rangeWas = ProfPathDB.options.range
+    SlashCmdList.PROFPATH("range cap")
+    assert(ProfPathDB.options.range == "cap" and st.budget.full == 75, "to the current cap")
+    SlashCmdList.PROFPATH("range 15")
+    assert(st.budget.full <= 75 and st.topCost.Tailoring.skill == 75, "a short range still shows the top")
+    simTexts = {}
+    ns.UI.setTab(1)
+    local shown
+    for _, t in ipairs(simTexts) do shown = shown or t:find("Going all the way to skill 75", 1, true) end
+    assert(shown, "Prepare shows the cost to the top")
+    ProfPathDB.options.range = rangeWas
+    SlashCmdList.PROFPATH("target max")
     unlock()
     GetMoney = function() return 0 end
     ns.recalc()
