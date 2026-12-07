@@ -7,6 +7,10 @@
 - **Someone else's profession window no longer counts as yours.** Opening a profession from a chat link or a guild member made ProfPath take their recipes (and skill) as yours, so it skipped learning recipes you don't know. ProfPath now only reads your own profession window, and ignores a list that is still loading.
 - **Where to buy a pattern.** A recipe learned from a pattern sold by a vendor now shows the closest vendor with a waypoint on Do it.
 
+- **Do it checks before you start.** A plan is only locked once your recipe list was read at your current skill, the trainer cost of every recipe to learn is known, and the auction prices of everything to buy are less than 2 hours old. Until then Do it lists what to check (with a "Check prices now" button at the auction house).
+- **Nothing drops your plan without asking.** New plan, Switch to it, Use new plan and changing "How far ahead" on a locked plan ask first.
+- **Materials you bought are never wasted.** When a plan ends (New plan, switching, training a rank), everything in your bags counts toward the next plan, including what you bought for the old one.
+
 **Changed**
 - **"How far ahead": To my cap or No limit.** "To my cap" now plans to your current cap (such as 225). The new "No limit" plans as far as your character level allows, training the next ranks on the way; the text says which. `/pp range cap` does the same as the button.
 - **What it costs to go all the way.** Prepare shows what reaching the highest skill your level allows would cost, gold aside, so you can see what a bigger budget or range would mean.

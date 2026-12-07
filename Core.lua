@@ -107,6 +107,17 @@ local function dumpProbe()
     chat("Probe saved. Type /reload so it is written to disk.")
 end
 
+-- Ask before something that drops your locked plan (nothing to ask when no plan is locked).
+function ns.confirmUnlock(text, fn)
+    if not (ns.state and ns.state.committed and StaticPopupDialogs and StaticPopup_Show) then return fn() end
+    StaticPopupDialogs.PROFPATH_CONFIRM = StaticPopupDialogs.PROFPATH_CONFIRM or {
+        text = "%s", button1 = YES or "Yes", button2 = NO or "No",
+        OnAccept = function(_, data) if data then data() end end,
+        timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+    }
+    StaticPopup_Show("PROFPATH_CONFIRM", text, nil, fn)
+end
+
 -- ---------- recalculation ----------
 
 -- Why a plan was locked or unlocked, last 10 (kept in the saved variables, to find out afterwards).
@@ -175,6 +186,7 @@ local function recalcNow()
     if before and prof.max and prof.max > before then
         if c0.commit and c0.commit[prof.name] then
             c0.commit[prof.name] = nil
+            if c0.stock then c0.stock[prof.name] = nil end -- what you bought for it is yours to use now
             ns.lockLog(prof.name, ("unlocked: cap %d -> %d"):format(before, prof.max))
         end
         if ns.Track then
@@ -398,22 +410,22 @@ function ns.commitPlan(useResult)
     c.commit[prof.name] = { ids = ids, steps = steps, target = res.steps[#res.steps].toSkill, t = time(),
         range = opt.range or false, fixed = opt.target or false } -- what "how far ahead" was when locked
     ns.lockLog(prof.name, (useResult and "switched: " or "locked: ") .. #steps .. " steps to " .. c.commit[prof.name].target)
-    if not c.stock[prof.name] then -- keep the existing stock when switching paths
-        local stock = {}
-        for id, n in pairs(state.haveNow or {}) do stock[id] = n end
-        c.stock[prof.name] = stock
-    end
+    -- Starting stock: everything in your bags now, also what you bought for an earlier plan (it's
+    -- yours: a new plan should use it rather than buy more).
+    local stock = {}
+    for id, n in pairs(state.haveNow or {}) do stock[id] = n end
+    c.stock[prof.name] = stock
     ns.recalc()
 end
 
--- Unlock (New plan). The starting stock stays as it is, so materials bought for the old plan
--- do not suddenly become free.
+-- Unlock (New plan). What you bought for the old plan is in your bags: the next plan uses it first.
 function ns.uncommitPlan()
     local prof = state.prof
     if not prof then return end
     local c = ns.Recipes.char()
     if c.commit and c.commit[prof.name] then ns.lockLog(prof.name, "unlocked: New plan") end
     if c.commit then c.commit[prof.name] = nil end
+    if c.stock then c.stock[prof.name] = nil end -- everything in your bags counts for the next plan
     if c.buyReady then c.buyReady[prof.name] = nil end -- prices may have changed: choose again
     ns.recalc()
 end

@@ -272,11 +272,50 @@ function UI.setTab(i)
     end
     -- Opening Do it locks the plan (and records the starting stock) if it isn't locked yet.
     if i == 3 and lastState and not lastState.committed and not lastState.lockLost and lastState.result and lastState.result.ok
-        and lastState.result.steps and #lastState.result.steps > 0 then
+        and lastState.result.steps and #lastState.result.steps > 0 and #UI.readiness(lastState) == 0 then
         ns.commitPlan()
         return
     end
     if lastState then UI.show(lastState) end
+end
+
+-- What must be checked before a plan is locked on Do it, so you never buy for a plan built on old
+-- data: your recipe list read at this skill, a known trainer cost for every recipe to learn there, and
+-- a recent price for everything to buy at the auction house. Returns { { text, fix }, ... }.
+UI.READY_AGE = 2 * 3600
+function UI.readiness(state)
+    local out = {}
+    local prof, res = state and state.prof, state and state.result
+    if not (prof and res and res.ok and res.steps and #res.steps > 0) then return out end
+    local sk = ns.Recipes.char().skill[prof.name]
+    if not sk or (sk.rank ~= prof.rank and time() - (sk.t or 0) > 1800) then -- read at this skill or lately
+        out[#out + 1] = { ("Open your %s window (K) so ProfPath can check which recipes you know at skill %d.")
+            :format(prof.name, prof.rank or 0), "window" }
+    end
+    for _, st in ipairs(res.steps) do
+        local r = st.recipe
+        if not r.learned and r.learnSource and r.learnSource.estimated then
+            out[#out + 1] = { ("Visit a %s trainer: what %s costs to learn is still a guess.")
+                :format(prof.name, r.name or "?"), "trainer" }
+            break
+        end
+    end
+    local old, none, oldest = 0, 0, 0
+    for _, sh in ipairs(res.shopping or {}) do
+        if sh.buy > 0 and sh.source == "ah" then
+            local unit, _, age = ns.Prices.ahUnit(sh.itemID) -- own scan, Auctionator or TSM
+            if not unit then none = none + 1
+            elseif age and age > UI.READY_AGE then old = old + 1; oldest = math.max(oldest, age) end
+        end
+    end
+    if none > 0 then
+        out[#out + 1] = { ("%d materials to buy have no auction price yet."):format(none), "prices" }
+    end
+    if old > 0 then
+        out[#out + 1] = { ("Prices of %d materials to buy are more than %d hours old (the oldest from %s).")
+            :format(old, UI.READY_AGE / 3600, ago(oldest)), "prices" }
+    end
+    return out
 end
 
 -- Scroll area with its own scroll bar: the handle is as long as the part of the page you can see, and
@@ -395,10 +434,13 @@ local function targetBox(x, current)
             local n = tonumber(t)
             self:ClearFocus()
             local opt = ProfPathDB.options
-            if t == "" then opt.target = nil
-            elseif n and n >= 1 and n <= 300 then opt.target = math.floor(n)
+            local want
+            if t == "" then want = false
+            elseif n and n >= 1 and n <= 300 then want = math.floor(n)
             else ns.chat("Type a skill from 1 to 300."); return end
-            ns.recalc()
+            if (opt.target or false) == want then return end
+            ns.confirmUnlock("Your plan is locked. A new end skill starts a new plan; what's in your bags counts toward it. Continue?",
+                function() opt.target = want or nil; ns.recalc() end)
         end)
         box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
         UI.targetBox = box
@@ -763,7 +805,11 @@ local function renderPrepare(state)
     local xEnd = choiceRow(34, 78, { { 15, "15 points" }, { 30, "30 points" }, { 50, "50 points" }, { "cap", "To my cap" },
         { false, "No limit" } },
         opt.target and "skill" or (opt.range or false),
-        function(v) opt.range, opt.target = v, nil; ns.recalc() end)
+        function(v)
+            if v == (opt.range or false) and not opt.target then return end
+            ns.confirmUnlock("Your plan is locked. Changing how far ahead starts a new plan; what's in your bags counts toward it. Continue?",
+                function() opt.range, opt.target = v, nil; ns.recalc() end)
+        end)
     text("GameFontHighlightSmall", xEnd + 6, y + 6, 50, "or up to")
     targetBox(xEnd + 56, opt.target and tostring(opt.target) or "")
     y = y + 32
@@ -834,7 +880,11 @@ local function lockBanner(state)
         local h = math.max(f:GetStringHeight() + 12, 34)
         tex(nil, 0, y, CONTENT, h, 1, 0.5, 0, 0.15)
         tex(nil, 0, y, 3, h, 1, 0.5, 0, 0.9)
-        button("Use new plan", CONTENT - 130, 126, function() ns.commitPlan(state.result) end)
+        button("Use new plan", CONTENT - 130, 126, function()
+            local res = state.result
+            ns.confirmUnlock("Drop your locked plan and follow this new one? What's in your bags counts toward it.",
+                function() ns.commitPlan(res) end)
+        end)
         y = y + h + 6
     end
     local cm = state.committed
@@ -842,7 +892,10 @@ local function lockBanner(state)
     text("GameFontDisableSmall", 6, y + 4, CONTENT - 150,
         ("Plan locked %s. Only what you had then counts as free; what you buy is valued at its cost.")
             :format(ago(time() - (cm.t or time()))), "LEFT", true)
-    button("New plan", CONTENT - 130, 126, function() ns.uncommitPlan(); UI.setTab(2) end)
+    button("New plan", CONTENT - 130, 126, function()
+        ns.confirmUnlock("Drop your locked plan and plan again? What's in your bags counts toward the new plan.",
+            function() ns.uncommitPlan(); UI.setTab(2) end)
+    end)
     y = y + 30
     local b = state.better
     if b then
@@ -853,7 +906,9 @@ local function lockBanner(state)
         text("GameFontHighlight", 10, y + 8, CONTENT - 150, ("Cheaper path now: %s (saves %s)")
             :format(table.concat(names, " > "), money(b.saves)))
         local res = b.result
-        local bt = button("Switch to it", CONTENT - 130, 126, function() ns.commitPlan(res) end)
+        local bt = button("Switch to it", CONTENT - 130, 126, function()
+            ns.confirmUnlock("Switch to the cheaper path? What's in your bags counts toward it.", function() ns.commitPlan(res) end)
+        end)
         bt:SetPoint("TOPLEFT", CONTENT - 130, -y - 3)
         y = y + 36
     end
@@ -1467,6 +1522,32 @@ local function renderDo(state)
             return
         end
         stepTitle(3, "Nothing to do yet", "Finish Prepare and check the Plan first.")
+        return
+    end
+    -- Not locked yet: only start once everything the plan depends on is checked.
+    if not state.committed and not state.lockLost then
+        local todo = UI.readiness(state)
+        stepTitle(3, #todo > 0 and "Before you start" or "Ready to start",
+            #todo > 0 and "Check these first, so you don't buy for a plan built on old information."
+                or "Everything is checked. Starting locks this plan: it won't change unless you say so.")
+        for _, t in ipairs(todo) do
+            line(nil, t[1], nil, nil, { status = ICON_TODO })
+            if t[2] == "prices" then
+                local ahOpen = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+                if ahOpen then
+                    button("Check prices now", 34, 160, function() ns.checkPlanPrices() end)
+                    y = y + 30
+                else
+                    para("|cff888888Open the auction house, then click Check prices here.|r")
+                end
+            elseif t[2] == "trainer" then
+                trainerHint(prof.name, ns.Recipes.rankForSkill(prof.rank), 34, true)
+            end
+        end
+        y = y + 6
+        button("<  Plan", 4, 140, function() UI.setTab(2) end)
+        if #todo == 0 then button("Start leveling  >", CONTENT - 200, 196, function() UI.setTab(3) end) end
+        y = y + 32
         return
     end
     stepTitle(3, "Do it", "Work through these in order. Ticks update as you learn, buy and craft. The plan "

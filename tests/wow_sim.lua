@@ -59,7 +59,7 @@ GetProfessionInfo = function(i)
 end
 Enum = { AuctionHouseSortOrder = { Price = 0 } }
 C_TradeSkillUI = {
-    GetBaseProfessionInfo = function() return { professionName = "Tailoring", skillLevel = 1, maxSkillLevel = 75, professionID = 197 } end,
+    GetBaseProfessionInfo = function() return { professionName = "Tailoring", skillLevel = rawget(_G, "simRank") or 1, maxSkillLevel = 75, professionID = 197 } end,
     GetAllRecipeIDs = function() return { 2387, 3915, 12046 } end,
     GetRecipeInfo = function(id) return { learned = id ~= 12046, relativeDifficulty = 0, name = "R" .. id } end,
 }
@@ -308,11 +308,11 @@ do
         ns.UI.setTab(3)
         ns.commitPlan(st.better.result)                   -- Switch to it
         assert(st.committed and st.committed.ids ~= lockedIds, "switched")
-        assert(char.stock.Tailoring[2589] == 3, "switching keeps the stock")
+        assert(char.stock.Tailoring[2589] == 40, "switching: everything in the bags counts, also what was bought")
     end
     api.GetAuctionPriceByItemID = realPrice; ns.Data.items[2320] = oldItems
     ns.uncommitPlan()                                     -- New plan
-    assert(not st.committed and char.stock.Tailoring, "unlocked, stock kept")
+    assert(not st.committed and not char.stock.Tailoring, "unlocked: everything in the bags counts again")
     char.commit, char.stock = {}, {}
     simBags = { [2589] = 10 }
     ns.recalc()
@@ -904,6 +904,51 @@ do
     T.GetAllRecipeIDs = getAll
     T.GetRecipeInfo = function(id) return { learned = id ~= 12046, relativeDifficulty = 0, name = "R" .. id } end
     ns.recalc()
+end
+
+-- Do it only locks a plan once recipes and prices are checked; dropping a lock asks first
+do
+    local ch, st = ns.Recipes.char(), ns.state
+    ns.selectProfessionByName("Tailoring")
+    ch.commit.Tailoring = nil
+    ns.recalc()
+    local sk = ch.skill.Tailoring
+    local savedSk = { rank = sk.rank, t = sk.t }
+    sk.rank, sk.t = -1, 0                                 -- recipe list read long ago, at another skill
+    simTexts = {}
+    ns.UI.setTab(3)
+    assert(not ch.commit.Tailoring, "not locked before the recipe list is read")
+    local said
+    for _, t in ipairs(simTexts) do said = said or t:find("Open your Tailoring window", 1, true) end
+    assert(said, "says what to do")
+    sk.rank, sk.t = savedSk.rank, savedSk.t
+    local ahUnit = ns.Prices.ahUnit
+    ns.Prices.ahUnit = function(id) local u = ahUnit(id); return u, "scan", 3 * 3600 end -- prices 3 h old
+    local todo = ns.UI.readiness(st)
+    assert(#todo == 1 and todo[1][2] == "prices" and todo[1][1]:find("more than 2 hours old", 1, true), "old prices: " .. tostring(todo[1] and todo[1][1]))
+    ns.UI.setTab(3)
+    assert(not ch.commit.Tailoring, "not locked on old prices")
+    ns.Prices.ahUnit = function() return nil end
+    assert(ns.UI.readiness(st)[1][1]:find("no auction price", 1, true), "unpriced material")
+    ns.Prices.ahUnit = ahUnit
+    assert(#ns.UI.readiness(st) == 0, "all checked")
+    ns.UI.setTab(3)
+    assert(ch.commit.Tailoring and st.committed, "then Do it locks the plan")
+
+    allowed.StaticPopupDialogs, allowed.StaticPopup_Show = true, true
+    local shown
+    StaticPopupDialogs = {}
+    StaticPopup_Show = function(name, text, _, data) shown = { name = name, text = text, data = data } end
+    local dropped = false
+    ns.confirmUnlock("Drop it?", function() dropped = true end)
+    assert(shown and shown.text == "Drop it?" and not dropped, "asks before dropping a locked plan")
+    StaticPopupDialogs[shown.name].OnAccept(nil, shown.data)
+    assert(dropped, "and does it on Yes")
+    ns.uncommitPlan()
+    shown, dropped = nil, false
+    ns.confirmUnlock("Drop it?", function() dropped = true end)
+    assert(dropped and not shown, "nothing to ask without a locked plan")
+    StaticPopupDialogs, StaticPopup_Show = nil, nil
 end
 
 -- scroll bar: handle as long as the visible part of the page, drags the right way, gone when all fits
