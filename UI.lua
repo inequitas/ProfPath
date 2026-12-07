@@ -634,6 +634,18 @@ local function trainerHint(profName, rankName, x0, anyTrainer)
     y = y + 4
 end
 
+-- A place (vendor, auctioneer) on one line with a Waypoint button.
+local function placeHint(label, loc, dist, x0)
+    local s = ("|cffffd100%s:|r  %s"):format(label, ns.Recipes.trainerText(loc, dist))
+    local f = text("GameFontHighlightSmall", x0, y + 5, CONTENT - x0 - 120, s, "LEFT", true)
+    button("Waypoint", CONTENT - 110, 104, function()
+        if ns.Recipes.waypoint(loc) then ns.chat("Waypoint set: " .. ns.Recipes.trainerText(loc))
+        else ns.chat("Couldn't set a map pin here. " .. ns.Recipes.trainerText(loc)) end
+    end)
+    local h = f and f.GetStringHeight and f:GetStringHeight()
+    y = y + math.max(26, ((type(h) == "number" and h > 12) and h or 12) + 10)
+end
+
 -- Closest vendor for a material, with a waypoint. `prev` = vendor named on the row above: the same
 -- vendor is only mentioned, not repeated with a second button.
 local function vendorHint(v, prev, x0)
@@ -651,14 +663,24 @@ local function vendorHint(v, prev, x0)
         y = y + 18
         return
     end
-    local s = ("|cffffd100%s:|r  %s"):format(v.dist and "Closest vendor" or "Vendor", ns.Recipes.trainerText(loc, v.dist))
-    local f = text("GameFontHighlightSmall", x0, y + 5, CONTENT - x0 - 120, s, "LEFT", true)
-    button("Waypoint", CONTENT - 110, 104, function()
-        if ns.Recipes.waypoint(loc) then ns.chat("Waypoint set: " .. ns.Recipes.trainerText(loc))
-        else ns.chat("Couldn't set a map pin here. " .. ns.Recipes.trainerText(loc)) end
-    end)
-    local h = f and f.GetStringHeight and f:GetStringHeight()
-    y = y + math.max(26, ((type(h) == "number" and h > 12) and h or 12) + 10)
+    placeHint(v.dist and "Closest vendor" or "Vendor", loc, v.dist, x0)
+end
+
+-- Closest auction house, with a waypoint (nothing when you're standing at it).
+local function auctionHint(x0)
+    x0 = x0 or 62
+    if AuctionHouseFrame and AuctionHouseFrame:IsShown() then return end
+    local list, busy = ns.Recipes.auctioneersFor()
+    local best = list[1]
+    if not best then
+        text("GameFontDisableSmall", x0, y, CONTENT - x0 - 8, busy and "Looking up the closest auction house..."
+            or ("Auction houses are in the capital cities, and in Booty Bay, Gadgetzan and Everlook. "
+                .. "Auction houses you open are remembered" .. (_G.LibQuestieDB and "." or ", and with Questie installed ProfPath knows them all.")),
+            "LEFT", true)
+        y = y + (busy and 18 or 30)
+        return
+    end
+    placeHint(best.dist and "Closest auction house" or "Auction house", best.loc, best.dist, x0)
 end
 
 -- Where to get a rank: the trainer, or for ranks trainers don't teach (Expert First Aid and Cooking),
@@ -899,18 +921,21 @@ local function lockBanner(state)
     y = y + 30
     local b = state.better
     if b then
-        tex(nil, 0, y, CONTENT, 30, 0.3, 0.8, 0.3, 0.15)
-        tex(nil, 0, y, 3, 30, 0.3, 0.8, 0.3, 0.9)
         local names = {}
-        for _, s in ipairs(b.result.steps) do names[#names + 1] = s.recipe.name or "?" end
-        text("GameFontHighlight", 10, y + 8, CONTENT - 150, ("Cheaper path now: %s (saves %s)")
-            :format(table.concat(names, " > "), money(b.saves)))
+        for _, s in ipairs(b.result.steps) do
+            if names[#names] ~= s.recipe.name then names[#names + 1] = s.recipe.name or "?" end
+        end
+        local f = text("GameFontHighlight", 10, y + 8, CONTENT - 150, ("Cheaper path now (saves about %s): %s")
+            :format(money(b.saves), table.concat(names, " > ")), "LEFT", true)
+        local hgt = math.max(30, (f.GetStringHeight and f:GetStringHeight() or 14) + 16)
+        tex(nil, 0, y, CONTENT, hgt, 0.3, 0.8, 0.3, 0.15)
+        tex(nil, 0, y, 3, hgt, 0.3, 0.8, 0.3, 0.9)
         local res = b.result
         local bt = button("Switch to it", CONTENT - 130, 126, function()
             ns.confirmUnlock("Switch to the cheaper path? What's in your bags counts toward it.", function() ns.commitPlan(res) end)
         end)
         bt:SetPoint("TOPLEFT", CONTENT - 130, -y - 3)
-        y = y + 36
+        y = y + hgt + 6
     end
 end
 
@@ -1539,6 +1564,7 @@ local function renderDo(state)
                     y = y + 30
                 else
                     para("|cff888888Open the auction house, then click Check prices here.|r")
+                    auctionHint(34)
                 end
             elseif t[2] == "trainer" then
                 trainerHint(prof.name, ns.Recipes.rankForSkill(prof.rank), 34, true)
@@ -1661,7 +1687,7 @@ local function renderDo(state)
         if m.source == "vendor" and math.ceil((short[m.itemID] or 0) - 1e-9) > 0 then vendorIDs[#vendorIDs + 1] = m.itemID end
     end
     local vendors = #vendorIDs > 0 and ns.Recipes.vendorPlan(vendorIDs) or {}
-    local lastVendor
+    local lastVendor, ahShown
 
     for i, m in ipairs(materials) do
         local buy = math.ceil((short[m.itemID] or 0) - 1e-9)
@@ -1677,6 +1703,9 @@ local function renderDo(state)
         if m.source == "vendor" and buy > 0 then
             vendorHint(vendors[m.itemID], lastVendor)
             lastVendor = vendors[m.itemID] and vendors[m.itemID].loc
+        elseif m.source == "ah" and buy > 0 and not ahShown then
+            auctionHint() -- once, under the first thing to buy there
+            ahShown = true
         end
     end
 

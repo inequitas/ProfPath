@@ -41,6 +41,22 @@ local function captureMerchant()
         items = sells, t = time() }
 end
 
+-- Where an auction house is: the auctioneer you just opened, for the "closest auction house" hint.
+local function captureAuctioneer()
+    local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local pos = mapID and C_Map.GetPlayerMapPosition(mapID, "player")
+    if not pos then return end
+    local x, y = pos:GetXY()
+    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
+    local guid = UnitGUID and UnitGUID("npc")
+    local npcID = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+    local name = UnitName("npc") or "Auctioneer"
+    ProfPathDB.ahLocs = ProfPathDB.ahLocs or {}
+    ProfPathDB.ahLocs[(npcID or name) .. "@" .. mapID] = { npcID = npcID, npc = name, mapID = mapID,
+        zone = info and info.name or "?", x = x, y = y,
+        faction = UnitFactionGroup and UnitFactionGroup("player") or nil, t = time() }
+end
+
 -- Trainer list: store cost by recipe name, per profession name.
 local function captureTrainer()
     if not GetNumTrainerServices then return end
@@ -149,12 +165,16 @@ f:RegisterEvent("MERCHANT_SHOW")
 f:RegisterEvent("MERCHANT_UPDATE")
 f:RegisterEvent("TRAINER_SHOW")
 f:RegisterEvent("TRAINER_UPDATE")
+pcall(f.RegisterEvent, f, "AUCTION_HOUSE_SHOW")
 f:SetScript("OnEvent", function(_, event)
     if not ProfPathDB then return end
     if event == "TAXIMAP_OPENED" then
         pcall(captureTaxi)
     elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
         pcall(captureMerchant)
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        pcall(captureAuctioneer)
+        if ns.requestRedraw then ns.requestRedraw() end -- "Check prices now" appears
     else
         local ok, err = pcall(captureTrainer)
         if not ok then ns.chat("trainer capture failed: " .. tostring(err)) end

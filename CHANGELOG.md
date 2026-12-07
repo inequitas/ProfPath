@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+**Added**
+- **Waypoint to the auction house.** When you need to buy something there (on Do it, and for the price check before you start), ProfPath names the closest auction house with a Waypoint button. It knows every auctioneer when Questie is installed, and remembers each auction house you open.
+
 **Fixed**
 - **A locked plan no longer switches by itself.** When the locked plan couldn't be worked out for a moment (for example while the profession window was still loading its recipe list, or a material had no price), ProfPath quietly replaced it with a new plan, and Do it showed a different shopping list. Now the lock stays: Do it says why it can't continue, shows the new plan only as a warning with a "Use new plan" button, and your plan comes back as soon as it works again.
 - **Someone else's profession window no longer counts as yours.** Opening a profession from a chat link or a guild member made ProfPath take their recipes (and skill) as yours, so it skipped learning recipes you don't know. ProfPath now only reads your own profession window, and ignores a list that is still loading.
 - **Where to buy a pattern.** A recipe learned from a pattern sold by a vendor now shows the closest vendor with a waypoint on Do it.
 
 - **Do it checks before you start.** A plan is only locked once your recipe list was read at your current skill, the trainer cost of every recipe to learn is known, and the auction prices of everything to buy are less than 2 hours old. Until then Do it lists what to check (with a "Check prices now" button at the auction house).
+- **No more "cheaper path" that is your own plan.** Right after locking, Do it could offer the same route as cheaper (by several gold) because the locked plan was scored differently; switching brought the offer straight back. Offers now compare real gold (spent minus what vendoring returns) and only show a route with other recipes. The offer's text wraps instead of being cut off.
 - **Nothing drops your plan without asking.** New plan, Switch to it, Use new plan and changing "How far ahead" on a locked plan ask first.
 - **Materials you bought are never wasted.** When a plan ends (New plan, switching, training a rank), everything in your bags counts toward the next plan, including what you bought for the old one.
 

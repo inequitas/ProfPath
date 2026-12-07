@@ -537,6 +537,81 @@ function R.vendorsFor(itemID)
     return list
 end
 
+-- ---------- auction houses ----------
+-- Auctioneers friendly to you: from Questie's database when it is installed (one pass over its
+-- NPCs, a few hundred per frame, once per session) plus auction houses you have opened (Capture.lua).
+local ahQuestie, ahBusy
+local function playerLetter()
+    local faction = UnitFactionGroup and UnitFactionGroup("player") or nil
+    return faction, faction == "Alliance" and "A" or faction == "Horde" and "H" or nil
+end
+
+local function scanQuestieAuctioneers()
+    if ahQuestie or ahBusy then return end
+    local QDB = _G.LibQuestieDB
+    local flags = QDB and QDB.Enum and QDB.Enum.npcFlags
+    local band = bit and bit.band
+    if not (QDB and QDB.Npc and QDB.Npc.Get and QDB.Npc.GetAllIds and flags and flags.AUCTIONEER and band) then return end
+    local okIds, ids = pcall(QDB.Npc.GetAllIds)
+    if not okIds or type(ids) ~= "table" then return end
+    ahBusy = true
+    local _, letter = playerLetter()
+    local out, i = {}, 1
+    local function chunk()
+        local stop = math.min(i + 399, #ids)
+        for k = i, stop do
+            local id = ids[k]
+            local ok, f = pcall(QDB.Npc.Get, id, "npcFlags")
+            if ok and type(f) == "number" and band(f, flags.AUCTIONEER) ~= 0 then
+                local _, friendly = pcall(QDB.Npc.Get, id, "friendlyToFaction")
+                if type(friendly) == "string" and (not letter or friendly:find(letter, 1, true)) then
+                    local loc = questieSpawn(id)
+                    if loc then
+                        local _, name = pcall(QDB.Npc.Get, id, "name")
+                        loc.npcID, loc.npc, loc.questie = id, type(name) == "string" and name or "Auctioneer", true
+                        out[#out + 1] = loc
+                    end
+                end
+            end
+        end
+        i = stop + 1
+        if i <= #ids then
+            if C_Timer and C_Timer.After then C_Timer.After(0, chunk) else return chunk() end
+        else
+            ahQuestie, ahBusy = out, nil
+            if ns.requestRedraw then ns.requestRedraw() end
+        end
+    end
+    chunk()
+end
+
+-- Auction houses, nearest first: list of { loc, dist }, and true while Questie is still being read.
+function R.auctioneersFor()
+    scanQuestieAuctioneers()
+    local faction = playerLetter()
+    local pc, px, py = playerWorldPos()
+    local list, seen = {}, {}
+    local function add(loc)
+        local key = (loc.npcID or loc.npc) .. "@" .. tostring(loc.mapID)
+        if seen[key] then return end
+        seen[key] = true
+        local c, wx, wy = worldPos(loc.mapID, loc.x, loc.y)
+        list[#list + 1] = { loc = loc, dist = (pc and c == pc) and math.sqrt((wx - px) ^ 2 + (wy - py) ^ 2) or nil }
+    end
+    for _, a in pairs(ProfPathDB and ProfPathDB.ahLocs or {}) do
+        if not (faction and a.faction and a.faction ~= faction) then
+            add({ npcID = a.npcID, npc = a.npc, mapID = a.mapID, x = a.x, y = a.y, zone = a.zone, visited = true })
+        end
+    end
+    for _, loc in ipairs(ahQuestie or {}) do add(loc) end
+    table.sort(list, function(a, b)
+        if (a.dist ~= nil) ~= (b.dist ~= nil) then return a.dist ~= nil end
+        if a.dist and b.dist and a.dist ~= b.dist then return a.dist < b.dist end
+        return (a.loc.zone or "") .. a.loc.npc < (b.loc.zone or "") .. b.loc.npc
+    end)
+    return list, ahBusy or false
+end
+
 -- Vendor for each of `itemIDs`: one stop where it's not much further. A vendor that sells all of
 -- them wins when it's at most 300 yards further than the closest vendor of each item.
 -- Returns { [itemID] = { loc, dist } } (missing when no vendor is known).

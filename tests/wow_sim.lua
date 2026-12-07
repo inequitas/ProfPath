@@ -503,9 +503,37 @@ do
     assert(ns.Recipes.trainerText(vl[1].loc, vl[1].dist):find("Stormwind City (44.0, 74.0)", 1, true), "vendor text")
     LibQuestieDB.Item.Get = function() error("broken database") end
     assert(#ns.Recipes.vendorsFor(2324) == 0, "a broken Questie database is ignored")
+    -- auction houses: Questie's auctioneers (by npcFlags, friendly only) and ones you opened
+    allowed.bit = true
+    bit = bit or { band = function(a, b) return math.floor(a / b) % 2 == 1 and b or 0 end }
+    LibQuestieDB.Enum = { npcFlags = { AUCTIONEER = 4096 } }
+    LibQuestieDB.Npc.GetAllIds = function() return { 7, 8, 9, 20, 21, 22 } end
+    LibQuestieDB.Npc.Get = function(id, key)
+        local npcs = {
+            [20] = { name = "Auctioneer Near", npcFlags = 4096 + 2, friendlyToFaction = "A", spawns = { [1519] = { { 45, 75 } } } },
+            [21] = { name = "Auctioneer Horde", npcFlags = 4096, friendlyToFaction = "H", spawns = { [1519] = { { 43, 73 } } } },
+            [22] = { name = "Not An Auctioneer", npcFlags = 2, friendlyToFaction = "AH", spawns = { [1519] = { { 43, 73 } } } },
+        }
+        if id == 9 then error("broken record") end
+        return npcs[id] and npcs[id][key]
+    end
+    UnitGUID = function() return "Creature-0-1-0-1-6666-0000" end
+    UnitName = function(u) if u == "npc" then return "Visited Auctioneer" end return realUnitName(u) end
+    here = { 1453, 0.6, 0.6 }
+    fire("AUCTION_HOUSE_SHOW")
+    assert(ProfPathDB.ahLocs["6666@1453"].npc == "Visited Auctioneer", "opened auction house remembered")
+    here = { 1453, 0.432, 0.731 }
+    local al = ns.Recipes.auctioneersFor()
+    assert(#al == 2 and al[1].loc.npc == "Auctioneer Near" and al[1].dist < 40 and al[2].loc.npc == "Visited Auctioneer",
+        "closest auction house: " .. tostring(al[1] and al[1].loc.npc) .. " of " .. #al)
+    simTexts = {}
+    ns.UI.setTab(3)
+    local ahText
+    for _, t in ipairs(simTexts) do if tostring(t):find("auction house:", 1, true) then ahText = t end end
+    assert(ahText and ahText:find("Auctioneer Near", 1, true), "Do it names the closest auction house")
     LibQuestieDB = nil
     ns.UI.setTab(3)                                                   -- Do it renders vendor hints
-    ns.VendorData, ProfPathDB.vendorLocs = realVD, nil
+    ns.VendorData, ProfPathDB.vendorLocs, ProfPathDB.ahLocs = realVD, nil, nil
     GetMerchantNumItems, GetMerchantItemID, GetMerchantItemInfo, UnitGUID = nil, nil, nil, nil
     local ch = ns.Recipes.char(); ch.commit, ch.stock = {}, {}
     ProfPathDB.ranks, ProfPathDB.trainer.Tailoring, ProfPathDB.trainerLocs = nil, nil, nil
@@ -934,6 +962,7 @@ do
     assert(#ns.UI.readiness(st) == 0, "all checked")
     ns.UI.setTab(3)
     assert(ch.commit.Tailoring and st.committed, "then Do it locks the plan")
+    assert(not st.better, "no offer to switch to the route just locked")
 
     allowed.StaticPopupDialogs, allowed.StaticPopup_Show = true, true
     local shown

@@ -283,9 +283,18 @@ local function recalcNow()
             state.result, state.committed = locked, commit
             if gold then state.budget = { mode = mode, gold = gold, reach = target, full = target, limited = false,
                 custom = opt.budgetAmount ~= nil } end
+            -- Offer a fresh plan only if it uses other recipes and really costs less: gold spent minus
+            -- what vendoring returns (the planner's internal score counts your bags differently for
+            -- a locked plan, so the same route could look 8g cheaper than itself).
             local fresh = ns.Optimizer.optimize(ctx(target))
-            local saves = fresh.ok and (locked.totalCost - fresh.totalCost) or 0
-            if saves >= 2000 and saves >= 0.1 * locked.totalCost then
+            local function real(r) return r.cash + r.learnTotal - (r.sellBack or 0) end
+            local function route(r)
+                local ids = {}
+                for _, s in ipairs(r.steps) do if ids[#ids] ~= s.recipe.id then ids[#ids + 1] = s.recipe.id end end
+                return table.concat(ids, ",")
+            end
+            local saves = fresh.ok and route(fresh) ~= route(locked) and (real(locked) - real(fresh)) or 0
+            if saves >= 2000 and saves >= 0.1 * math.max(real(locked), 1) then
                 state.better = { result = fresh, saves = saves }
                 local sig = {}
                 for _, s in ipairs(fresh.steps) do sig[#sig + 1] = s.recipe.id end
